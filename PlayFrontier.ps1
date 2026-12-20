@@ -8,6 +8,8 @@ param(
     [ValidatePattern('^[A-Za-z0-9._-]+$')] [string]$SettingsProfile = 'EveJSFrontier',
     [string]$SessionFile,
     [switch]$UseCapturedSession,
+    [switch]$LocalDevGateway,
+    [switch]$CastingSandbox,
     [switch]$Background,
     [switch]$DryRun
 )
@@ -22,6 +24,23 @@ $WindowsRoot = Join-Path $env:LOCALAPPDATA 'EveJS-Frontier\windows'
 if (-not $StagedRoot) { $StagedRoot = Join-Path $WindowsRoot "staged-client\$Build" }
 $StagedRoot = [IO.Path]::GetFullPath($StagedRoot)
 $marker = Read-FrontierStageMarker -StageRoot $StagedRoot -ExpectedBuild ([int]$Build)
+$signedStage = Test-FrontierSignedBuild -Build $Build
+if ($LocalDevGateway -and -not $signedStage) {
+    throw '-LocalDevGateway is only available for the isolated Cycle 8 sandbox.'
+}
+if ($CastingSandbox) {
+    if ($Build -ne '3869583' -or -not $LocalDevGateway) {
+        throw '-CastingSandbox requires -Build 3869583 -LocalDevGateway.'
+    }
+    if ($PSBoundParameters.ContainsKey('SettingsProfile')) { throw 'The casting sandbox has a dedicated settings profile.' }
+    $SettingsProfile = "EveJSCasting$Build"
+}
+if ($signedStage) {
+    if ($UseCapturedSession -or $PSBoundParameters.ContainsKey('SessionFile')) {
+        throw 'The Cycle 8 local sandbox requires session-free launch.'
+    }
+    if (-not $CastingSandbox -and -not $PSBoundParameters.ContainsKey('SettingsProfile')) { $SettingsProfile = 'EveJSFrontierCycle8' }
+}
 
 & (Join-Path $RepoRoot 'PatchFrontierClientTrust.ps1') -StagedRoot $StagedRoot -Check | Out-Host
 
@@ -75,7 +94,15 @@ Write-Host "[evejs-frontier] Client: $exefile"
 Write-Host '[evejs-frontier] Server: 127.0.0.1:26000'
 Write-Host "[evejs-frontier] ResFiles: $resFiles ($($marker.resFiles.mode))"
 Write-Host "[evejs-frontier] Arguments: $($redacted -join ' ')"
+if ($LocalDevGateway) {
+    Write-Host '[evejs-frontier] Session-free development gateway (cleartext): 127.0.0.1:26104'
+    Write-Host '[evejs-frontier] Staged development chat (cleartext, local tickets only): 127.0.0.1:5222'
+}
 if ($DryRun) {
+    if ($signedStage) {
+        Set-FrontierSandboxChatPreference -StageRoot $StagedRoot -Build $Build -SettingsProfile $SettingsProfile `
+            -LocalDevGateway:$LocalDevGateway -DryRun
+    }
     Write-Output '[evejs-frontier] Dry run: staged -Check passed; no process was started.'
     return
 }
@@ -86,6 +113,52 @@ $environment = @{
     FRONTIER_PUBLIC_GATEWAY_ADDRESS = '127.0.0.1:26103'
     FRONTIER_PUBLIC_GATEWAY_IS_SECURE = '1'
     'JSONL-LOGPATH' = $logRoot
+}
+if ($LocalDevGateway) {
+    $listeners = @(Get-NetTCPConnection -State Listen -LocalPort 26000,26104,5222 -ErrorAction Stop)
+    if ($listeners.Count -ne 3 -or @($listeners | Where-Object LocalAddress -ne '127.0.0.1').Count -or
+        @($listeners.OwningProcess | Sort-Object -Unique).Count -ne 1) {
+        throw 'The game, development gateway and XMPP must be served by one local EveJS process.'
+    }
+    $server = Get-CimInstance Win32_Process -Filter "ProcessId=$($listeners[0].OwningProcess)"
+    if (-not $server -or $server.Name -ine 'node.exe' -or
+        -not $server.CommandLine.Contains((Join-Path $RepoRoot 'server\index.js'), [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'The development gateway does not belong to this EveJS checkout.'
+    }
+    # A previous Cycle 8 runtime can own the same ports in the same checkout.
+    # Never hand a newer signed client to that process.
+    $runtime = Join-Path $RepoRoot "_local\frontier-runtime\$Build"
+    $pidFile = Join-Path $runtime '.evejs-frontier-server.pid.json'
+    if (-not (Test-Path -LiteralPath $pidFile -PathType Leaf)) {
+        throw "Start the matching server with -Build $Build -LocalDevGateway -Background first."
+    }
+    $owner = Get-Content -LiteralPath $pidFile -Raw | ConvertFrom-Json
+    if ($owner.PSObject.Properties['localChatTickets']?.Value -isnot [bool] -or -not $owner.localChatTickets) {
+        throw 'Restart the matching development server to enable local chat tickets.'
+    }
+    if (($owner.PSObject.Properties['castingSandbox']?.Value -eq $true) -ne [bool]$CastingSandbox) {
+        throw 'Use -CastingSandbox on both server and client for the separate casting save.'
+    }
+    $running = Get-Process -Id $listeners[0].OwningProcess -ErrorAction Stop
+    if ($owner.kind -cne 'evejs-frontier-server-process' -or $owner.schemaVersion -ne 1 -or
+        [string]$owner.build -cne $Build -or $owner.pid -ne $running.Id -or
+        [int64]$owner.processStartTimeUtcTicks -ne $running.StartTime.ToUniversalTime().Ticks -or
+        -not (Test-FrontierSamePath $runtime $owner.runtimeRoot) -or
+        -not (Test-FrontierSamePath (Join-Path $RepoRoot 'server\index.js') $owner.serverEntry) -or
+        -not (Test-FrontierSamePath $running.Path $owner.nodePath)) {
+        throw "The running development server does not match staged Frontier build $Build."
+    }
+    $environment.FRONTIER_PUBLIC_GATEWAY_ADDRESS = '127.0.0.1:26104'
+    $environment.FRONTIER_PUBLIC_GATEWAY_IS_SECURE = '0'
+}
+
+function Initialize-SandboxChat {
+    if (-not $signedStage) { return }
+    if (Get-Process -Name exefile -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq $exefile }) {
+        throw "A client from this staged path is already running."
+    }
+    Set-FrontierSandboxChatPreference -StageRoot $StagedRoot -Build $Build -SettingsProfile $SettingsProfile `
+        -LocalDevGateway:$LocalDevGateway
 }
 
 if ($Background) {
@@ -115,6 +188,7 @@ if ($Background) {
             Write-Output "[evejs-frontier] Removed stale background-client marker for pid=$($existingState.Marker.pid)."
         }
 
+        Initialize-SandboxChat
         New-Item -ItemType Directory -Path $logRoot -Force | Out-Null
         [IO.File]::WriteAllText($jsonlPath, '', [Text.UTF8Encoding]::new($false))
         $process = $null
@@ -184,6 +258,7 @@ if ($Background) {
     }
 }
 
+Initialize-SandboxChat
 New-Item -ItemType Directory -Path $logRoot -Force | Out-Null
 [IO.File]::WriteAllText($jsonlPath, '', [Text.UTF8Encoding]::new($false))
 $original = @{}

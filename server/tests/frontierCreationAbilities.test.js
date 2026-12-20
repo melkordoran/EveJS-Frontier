@@ -1,8 +1,10 @@
 "use strict";
 
+const { isCycle8Build } = require("../src/common/frontierBuilds");
+
 /**
  * Frontier Creation ability framework, IFF transponder/beacon, and
- * directional scanner coverage (client build 3467658).
+ * directional scanner coverage (Frontier legacy and Cycle 8 builds).
  * Run through: npm run test:frontier-server (isolated runner).
  */
 
@@ -29,6 +31,7 @@ const itemStore = require("../src/services/inventory/itemStore");
 const liveFittingState = require("../src/services/fitting/liveFittingState");
 const frontierSpaceRuntime = require("../src/space/runtime");
 const DogmaService = require("../src/services/dogma/dogmaService");
+const ShipService = require("../src/services/ship/shipService");
 const CreationService = require("../src/services/frontier/creationService");
 const {
   buildPythonTimedeltaPayload,
@@ -51,8 +54,10 @@ const TYPE_PYRO_ROUND = 82126;
 const TYPE_LAUNCH_BAY = 95811;
 const TYPE_FIELD_CAIRN = 93141;
 const TYPE_WRONG_GROUP_CHARGE = 82126;
-const TYPE_REFUGE_CREATION = 95735;
-const TYPE_REIVER = 87848;
+const cycle8 = isCycle8Build(require("../src/config").clientBuild);
+const TYPE_REFUGE_CREATION = cycle8 ? 95968 : 95735;
+const TYPE_LEGACY_REIVER = 87848;
+const TYPE_CREATION_REIVER = cycle8 ? 97520 : 95968;
 const CREATION_MODULE_CHARGE_FLAG_ID = 184;
 // A real signature-bearing type from spaceComponentsByType (baseSignature 2.0).
 const TYPE_SIGNATURE_TARGET = 23;
@@ -87,7 +92,8 @@ test("behavior-aware ability lists are exact", () => {
 test("existing online/offline advertisement is unchanged for generic modules", () => {
   // Generic modules without the Dogma online effect advertise nothing; ones
   // with it keep exactly the pre-framework pair.
-  assert.deepEqual(creationRuntime.getCreationModuleAbilities(TYPE_FUEL_BAY), []);
+  assert.deepEqual(creationRuntime.getCreationModuleAbilities(TYPE_FUEL_BAY),
+    cycle8 ? ["online", "offline"] : []);
   const capacitorAbilities = creationRuntime.getCreationModuleAbilities(TYPE_CAPACITOR);
   assert.ok(
     capacitorAbilities.length === 0 ||
@@ -133,7 +139,7 @@ test("non-Creation ships return the exact client-handled UnknownCreation excepti
     OWNER_ID,
     SOLAR_SYSTEM_ID,
     0,
-    TYPE_REIVER,
+    TYPE_LEGACY_REIVER,
     1,
     { individualItems: true, singleton: 1 },
   );
@@ -178,12 +184,12 @@ function buildDispatchContext(moduleTypeID, moduleItemID = 500001) {
   };
 }
 
-function buildCreationChargeFixture() {
+function buildCreationChargeFixture(typeID = TYPE_REFUGE_CREATION) {
   const shipGrant = itemStore.grantItemToCharacterLocation(
     OWNER_ID,
     SOLAR_SYSTEM_ID,
     0,
-    TYPE_REFUGE_CREATION,
+    typeID,
     1,
     { individualItems: true, singleton: 1 },
   );
@@ -208,7 +214,7 @@ function buildCreationChargeFixture() {
   const moduleState = ensured.data.state.modules.find(
     (module) => Number(module && module.typeID) === TYPE_CUTTING_LASER,
   );
-  assert.ok(moduleState, "Refuge Creation should contain one Cutting Laser");
+  assert.ok(moduleState, "Fixture Creation should contain one Cutting Laser");
   const moduleItem = itemStore.findItemById(moduleState.itemID);
   assert.ok(moduleItem, "seeded Cutting Laser inventory item should exist");
 
@@ -270,6 +276,10 @@ function addCreationModuleToFixture(fixture, typeID) {
       const state = customInfo[creationRuntime.CREATION_STATE_KEY];
       assert.ok(state, "Creation state should already be seeded");
       state.modules.push({ itemID: moduleItem.itemID, typeID });
+      if (cycle8) {
+        state.interiorPlacements.push({ itemID: moduleItem.itemID, partID: state.sectionIDs[0],
+          x: 0, y: 0, z: 0, rotation: { x: 0, y: 0, z: 0 } });
+      }
       return { ...currentItem, customInfo: JSON.stringify(customInfo) };
     },
   );
@@ -292,39 +302,14 @@ function assertCreationChangedNotification(
   assert.equal(notification.payload[0], creationID);
 
   const notifiedSnapshot = unwrapMarshalValue(notification.payload[1]);
-  assert.deepEqual(Object.keys(notifiedSnapshot).sort(), [
-    "access_control",
-    "hardpoints",
-    "interior_placements",
-    "item_id",
-    "layout",
-    "modules",
-    "owner_id",
-    "type_id",
+  assert.deepEqual(Object.keys(notifiedSnapshot).sort(), cycle8 ? [
+    "access_control", "commanding_module_id", "item_id", "layout", "links", "modules",
+    "owner_id", "placements", "type_id",
+  ] : [
+    "access_control", "hardpoints", "interior_placements", "item_id", "layout", "modules",
+    "owner_id", "type_id",
   ]);
-  assert.equal(notifiedSnapshot.item_id, freshSnapshot.item_id);
-  assert.equal(notifiedSnapshot.type_id, freshSnapshot.type_id);
-  assert.equal(notifiedSnapshot.owner_id, freshSnapshot.owner_id);
-  assert.equal(
-    notifiedSnapshot.access_control.default,
-    freshSnapshot.access_control.default,
-  );
-  assert.deepEqual(
-    Object.keys(notifiedSnapshot.layout.parts).sort(),
-    Object.keys(freshSnapshot.layout.parts).sort(),
-  );
-  assert.deepEqual(
-    Object.keys(notifiedSnapshot.modules).sort(),
-    Object.keys(freshSnapshot.modules).sort(),
-  );
-  assert.deepEqual(
-    Object.keys(notifiedSnapshot.interior_placements).sort(),
-    Object.keys(freshSnapshot.interior_placements).sort(),
-  );
-  assert.equal(
-    notifiedSnapshot.hardpoints.length,
-    freshSnapshot.hardpoints.length,
-  );
+  assert.deepEqual(notifiedSnapshot, freshSnapshot);
 
   const notifiedModule = notifiedSnapshot.modules[String(moduleItemID)];
   assert.equal(notifiedModule.loaded_type_id, expectedLoadedTypeID);
@@ -453,7 +438,7 @@ test("Creation reload and unload move one mining lens through module charge flag
 });
 
 test("Creation Launch Bay reloads and unloads a deployable payload through flag 184", () => {
-  const fixture = buildCreationChargeFixture();
+  const fixture = buildCreationChargeFixture(cycle8 ? TYPE_CREATION_REIVER : TYPE_REFUGE_CREATION);
   const launchBay = addCreationModuleToFixture(fixture, TYPE_LAUNCH_BAY);
   assert.deepEqual(
     creationRuntime.getCreationModuleAbilities(TYPE_LAUNCH_BAY),
@@ -627,14 +612,15 @@ test("Creation reload atomically replaces a loaded mining lens with another comp
 });
 
 test("Creation reload atomically consolidates fragmented charge stacks", () => {
-  const fixture = buildCreationChargeFixture();
+  const fixture = buildCreationChargeFixture(cycle8 ? TYPE_CREATION_REIVER : TYPE_REFUGE_CREATION);
   const stuttergun = addCreationModuleToFixture(fixture, TYPE_STUTTERGUN);
+  const fullStack = cycle8 ? 10 : 80;
   const ammoGrant = itemStore.grantItemToCharacterLocation(
     OWNER_ID,
     fixture.ship.itemID,
     itemStore.ITEM_FLAGS.CARGO_HOLD,
     TYPE_PYRO_ROUND,
-    80,
+    fullStack,
     { singleton: 0 },
   );
   assert.equal(ammoGrant.success, true, ammoGrant.errorMsg);
@@ -643,17 +629,17 @@ test("Creation reload atomically consolidates fragmented charge stacks", () => {
     sourceStack.itemID,
     fixture.ship.itemID,
     itemStore.ITEM_FLAGS.CARGO_HOLD,
-    40,
+    fullStack / 2,
   );
   assert.equal(split.success, true, split.errorMsg);
   assert.equal(
     liveFittingState.getModuleChargeCapacity(TYPE_STUTTERGUN, TYPE_PYRO_ROUND),
-    80,
+    fullStack,
   );
   assert.deepEqual(
     [sourceStack.itemID, split.data.movedItemID]
       .map((itemID) => itemStore.findItemById(itemID).stacksize),
-    [40, 40],
+    [fullStack / 2, fullStack / 2],
   );
 
   const reloadResult = fixture.service.Handle_activate_ability(
@@ -667,7 +653,7 @@ test("Creation reload atomically consolidates fragmented charge stacks", () => {
   );
   const reloadPayload = unwrapMarshalValue(reloadResult);
   assert.equal(reloadPayload.type_id, TYPE_PYRO_ROUND);
-  assert.equal(reloadPayload.qty, 80);
+  assert.equal(reloadPayload.qty, fullStack);
 
   const loadedCharges = itemStore.listContainerItems(
     OWNER_ID,
@@ -676,7 +662,7 @@ test("Creation reload atomically consolidates fragmented charge stacks", () => {
   );
   assert.equal(loadedCharges.length, 1);
   assert.equal(loadedCharges[0].typeID, TYPE_PYRO_ROUND);
-  assert.equal(loadedCharges[0].stacksize, 80);
+  assert.equal(loadedCharges[0].stacksize, fullStack);
 });
 
 test("Creation reload rejects spoofed and wrong-group charge sources without mutation", () => {
@@ -841,7 +827,7 @@ test("Creation fitting splits one singleton and Dogma bridges online state", () 
     OWNER_ID,
     stationID,
     itemStore.ITEM_FLAGS.HANGAR,
-    95276,
+    cycle8 ? TYPE_CREATION_REIVER : 95276,
     1,
     { individualItems: true, singleton: 1 },
   );
@@ -863,25 +849,35 @@ test("Creation fitting splits one singleton and Dogma bridges online state", () 
 
   const template = getCreationTemplate(ship.typeID);
   const partID = Number(Object.keys(template && template.parts || {})[0]) || 0;
-  assert.ok(partID > 0);
+  if (!cycle8) assert.ok(partID > 0);
+  const sections = cycle8 ? creationRuntime.ensureCreationState(ship, OWNER_ID).data.state.sectionIDs : {};
+  const transponder = cycle8 && itemStore.grantItemToCharacterLocation(
+    OWNER_ID, ship.itemID, itemStore.ITEM_FLAGS.CARGO_HOLD, TYPE_TRANSPONDER, 1,
+    { individualItems: true, singleton: 1 },
+  ).data.items[0];
+  const requiredModules = cycle8 ? [{
+    op: "add", itemID: transponder.itemID, typeID: TYPE_TRANSPONDER,
+    sourceLocationID: ship.itemID, sourceFlagID: itemStore.ITEM_FLAGS.CARGO_HOLD,
+    sectionItemID: sections[0], position: { x: -1, y: 2, z: -2 },
+    rotation: { x: 0, y: 0, z: 0 },
+  }] : [];
   const commit = creationRuntime.commitCreationDraft(
     ship,
     OWNER_ID,
-    [{
+    [...requiredModules, {
       op: "add",
       itemID: sourceStack.itemID,
       typeID: TYPE_BEACON,
-      partID,
       sourceLocationID: ship.itemID,
       sourceFlagID: itemStore.ITEM_FLAGS.CARGO_HOLD,
-      x: 0,
-      y: 0,
-      z: 0,
-      rotationX: 0,
-      rotationY: 0,
-      rotationZ: 0,
+      ...(cycle8 ? {
+        sectionItemID: sections[1],
+        position: { x: -5, y: 0, z: -7 },
+        rotation: { x: 0, y: 0, z: 0 },
+      } : { partID, x: 0, y: 0, z: 0, rotationX: 0, rotationY: 0, rotationZ: 0 }),
     }],
     null,
+    cycle8 ? { linked: [[transponder.itemID, sourceStack.itemID, 9]] } : null,
   );
   assert.equal(commit.success, true, JSON.stringify(commit.diagnostics));
 
@@ -1034,6 +1030,166 @@ test("Frontier Dogma effects retain their authored activation contract", () => {
   assert.equal(beacon.disallowAutoRepeat, true);
 });
 
+test("modular Reiver primes its exact authored capacitor and fuel state while docked", (t) => {
+  const stationID = 64000001;
+  const shipGrant = itemStore.grantItemToCharacterLocation(
+    OWNER_ID,
+    stationID,
+    itemStore.ITEM_FLAGS.HANGAR,
+    TYPE_CREATION_REIVER,
+    1,
+    { individualItems: true, singleton: 1 },
+  );
+  assert.equal(shipGrant.success, true, shipGrant.errorMsg);
+  const ship = shipGrant.data.items[0];
+  t.after(() => {
+    itemStore.removeInventoryItem(ship.itemID, { removeContents: true });
+  });
+
+  const creationContext = creationRuntime.getCreationDogmaContext(ship, OWNER_ID);
+  assert.equal(creationContext.success, true, creationContext.errorMsg);
+  const moduleCounts = creationContext.data.moduleItems.reduce((counts, item) => {
+    const typeID = Number(item && item.typeID) || 0;
+    counts.set(typeID, (counts.get(typeID) || 0) + 1);
+    return counts;
+  }, new Map());
+  assert.equal(moduleCounts.get(TYPE_CAPACITOR), cycle8 ? 2 : 4);
+  assert.equal(moduleCounts.get(TYPE_FUEL_BAY), cycle8 ? 4 : 2);
+  const capacity = cycle8 ? 200 : 400;
+  const fuelCapacity = cycle8 ? 2000 : 1000;
+  const fuel = cycle8 ? 2000 : 0;
+
+  const service = new DogmaService();
+  service._getShipRuntimeAttributeOverrides = () => ({
+    attributes: { 482: 0, 5633: 0 },
+    mass: ship.mass,
+    maxVelocity: 0,
+    maxTargetRange: 0,
+    maxLockedTargets: 0,
+    signatureRadius: 0,
+    cloakingTargetingDelay: 0,
+    scanResolution: 0,
+  });
+  const notifications = [];
+  const session = {
+    charid: OWNER_ID,
+    characterID: OWNER_ID,
+    shipid: ship.itemID,
+    shipID: ship.itemID,
+    stationid: stationID,
+    compatibilityProfile: "frontier",
+    _space: null,
+    sendNotification(name, idType, payload) {
+      notifications.push({ name, idType, payload });
+    },
+  };
+  const shipAttributes = service._buildShipAttributes(
+    { characterID: OWNER_ID },
+    itemStore.findItemById(ship.itemID),
+    session,
+    { creationDogmaContext: creationContext.data },
+  );
+  assert.equal(shipAttributes[18], capacity);
+  assert.equal(shipAttributes[482], capacity);
+  assert.equal(shipAttributes[5633], fuelCapacity);
+  assert.equal(shipAttributes[5635], fuel);
+
+  const dogmaActivation = service._buildActivationState(
+    OWNER_ID,
+    ship.itemID,
+    itemStore.findItemById(ship.itemID),
+    {
+      compatibilityProfile: "frontier",
+      creationModuleItems: creationContext.data.moduleItems,
+      shipAttributes,
+    },
+  );
+  const dogmaActivationShipAttributes = new Map(
+    dogmaActivation[0].entries
+      .find(([itemID]) => Number(itemID) === Number(ship.itemID))[1]
+      .entries,
+  );
+  assert.equal(dogmaActivationShipAttributes.get(18), capacity);
+  assert.equal(dogmaActivationShipAttributes.get(5635), fuel);
+
+  const shipService = new ShipService();
+  const boardActivation = shipService._buildActivationResponse(
+    itemStore.findItemById(ship.itemID),
+    session,
+  );
+  const boardActivationShipAttributes = new Map(
+    boardActivation[0].entries
+      .find(([itemID]) => Number(itemID) === Number(ship.itemID))[1]
+      .entries,
+  );
+  assert.equal(boardActivationShipAttributes.get(18), capacity);
+  assert.equal(boardActivationShipAttributes.get(5635), fuel);
+
+  const queued = service._queuePostGetAllInfoCreationAttributeRefresh(
+    session,
+    OWNER_ID,
+    ship.itemID,
+    shipAttributes,
+    creationContext.data,
+  );
+  assert.ok(queued >= 4);
+  assert.equal(
+    service._flushPostGetAllInfoCreationAttributeRefresh(session),
+    queued,
+  );
+  assert.equal(notifications.length, 1);
+  const changes = notifications[0].payload[0].items;
+  const currentValueByAttributeID = new Map(
+    changes.map((change) => [Number(change[3]), unwrapMarshalValue(change[5])]),
+  );
+  assert.equal(currentValueByAttributeID.get(18), capacity);
+  assert.equal(currentValueByAttributeID.get(482), capacity);
+  assert.equal(currentValueByAttributeID.get(5633), fuelCapacity);
+  assert.equal(currentValueByAttributeID.get(5635), fuel);
+
+  // Simulate using all but 375 units in the installed tanks. A stale
+  // aggregate value must never override the current per-bay readings.
+  const state = creationContext.data.state;
+  if (cycle8) {
+    for (const store of Object.values(state.stores)) {
+      if (store.fuel != null) store.fuel = 375 / 4;
+    }
+  }
+  const conditionUpdate = itemStore.updateShipItem(
+    ship.itemID,
+    (currentItem) => ({
+      ...currentItem,
+      ...(cycle8 ? { customInfo: creationRuntime.customInfoWithCreationState(currentItem, state) } : {}),
+      conditionState: {
+        ...(currentItem.conditionState || {}),
+        charge: 0.5,
+        fuelCharge: cycle8 ? 0 : 375,
+      },
+    }),
+  );
+  assert.equal(conditionUpdate.success, true, conditionUpdate.errorMsg);
+  const fueledBoardActivation = shipService._buildActivationResponse(
+    conditionUpdate.data,
+    session,
+  );
+  const fueledBoardShipAttributes = new Map(
+    fueledBoardActivation[0].entries
+      .find(([itemID]) => Number(itemID) === Number(ship.itemID))[1]
+      .entries,
+  );
+  assert.equal(fueledBoardShipAttributes.get(18), capacity / 2);
+  assert.equal(fueledBoardShipAttributes.get(5635), 375);
+
+  const conventionalActivation = shipService._buildActivationResponse(
+    conditionUpdate.data,
+    { ...session, compatibilityProfile: "tranquility" },
+  );
+  const conventionalShipState = conventionalActivation[0].entries
+    .find(([itemID]) => Number(itemID) === Number(ship.itemID))[1];
+  assert.equal(conventionalShipState.type, "packedrow");
+  assert.equal(conventionalShipState.fields.charge, 0.5);
+});
+
 test("Creation live entities enforce their derived capacitor and retain active modules", (t) => {
   const stationID = 64000001;
   const previousActiveShip = itemStore.getActiveShipItem(OWNER_ID);
@@ -1046,7 +1202,7 @@ test("Creation live entities enforce their derived capacitor and retain active m
     OWNER_ID,
     stationID,
     itemStore.ITEM_FLAGS.HANGAR,
-    95276,
+    cycle8 ? TYPE_REFUGE_CREATION : 95276,
     1,
     { individualItems: true, singleton: 1 },
   );
@@ -1071,15 +1227,13 @@ test("Creation live entities enforce their derived capacitor and retain active m
       op: "add",
       itemID: sourceModule.itemID,
       typeID: TYPE_TRANSPONDER,
-      partID,
       sourceLocationID: ship.itemID,
       sourceFlagID: itemStore.ITEM_FLAGS.CARGO_HOLD,
-      x: 0,
-      y: 0,
-      z: 0,
-      rotationX: 0,
-      rotationY: 0,
-      rotationZ: 0,
+      ...(cycle8 ? {
+        sectionItemID: creationRuntime.ensureCreationState(ship, OWNER_ID).data.state.sectionIDs[0],
+        position: { x: -2, y: 1, z: 0 },
+        rotation: { x: 0, y: 0, z: 0 },
+      } : { partID, x: 0, y: 0, z: 0, rotationX: 0, rotationY: 0, rotationZ: 0 }),
     }],
     null,
   );
@@ -1108,10 +1262,10 @@ test("Creation live entities enforce their derived capacitor and retain active m
     itemStore.findItemById(ship.itemID),
     SOLAR_SYSTEM_ID,
   );
-  assert.equal(entity.capacitorCapacity, 200);
+  assert.equal(entity.capacitorCapacity, cycle8 ? 100 : 200);
   assert.equal(entity.capacitorChargeRatio, 1);
-  assert.equal(entity.passiveDerivedState.attributes[6250], 1_800_000_000);
-  assert.equal(entity.maxVelocity, 360);
+  assert.equal(entity.passiveDerivedState.attributes[6250], cycle8 ? 225_000_000 : 1_800_000_000);
+  assert.equal(entity.maxVelocity, cycle8 ? 472.5 : 360);
 
   const startPosition = { ...entity.position };
   entity.mode = "GOTO";
@@ -1158,7 +1312,7 @@ test("Creation live entities enforce their derived capacitor and retain active m
   assert.equal(entity.activeModuleEffects.has(moduleItem.itemID), true);
   assert.equal(
     Number((entity.capacitorCapacity * entity.capacitorChargeRatio).toFixed(6)),
-    195,
+    cycle8 ? 95 : 195,
   );
 
   const refresh = scene.refreshShipEntityDerivedState(entity, {
@@ -1167,7 +1321,7 @@ test("Creation live entities enforce their derived capacitor and retain active m
     notifyDerivedAttributes: false,
   });
   assert.equal(refresh.success, true, refresh.errorMsg);
-  assert.equal(entity.capacitorCapacity, 200);
+  assert.equal(entity.capacitorCapacity, cycle8 ? 100 : 200);
   assert.equal(entity.activeModuleEffects.has(moduleItem.itemID), true);
 });
 

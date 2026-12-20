@@ -1,4 +1,7 @@
+const { isCycle8Build } = require("../../common/frontierBuilds");
 const path = require("path");
+const config = require("../../config");
+const { stageAssemblyChanges } = require("./assemblyFitting");
 
 const {
   ITEM_FLAGS,
@@ -13,9 +16,13 @@ const {
   syncInventoryItemForSession,
 } = require(path.join(__dirname, "../character/characterState"));
 const {
+  getAssemblyTemplate,
   getCreationModule,
   getCreationTemplate,
 } = require(path.join(__dirname, "./creationStaticData"));
+const {
+  ASSEMBLY_VERSION, buildAssemblyComposition, seedAssembly, validateAssemblyInventory,
+} = require("./assemblyRuntime");
 const {
   applyModifierGroups,
   appendDirectModifierEntries,
@@ -170,12 +177,24 @@ function buildCreationShipAttributeModifierEntries(moduleItems, options = {}) {
       continue;
     }
     seenItemIDs.add(itemID);
+    const attributes = resolveAttributes(item);
+    const previousLength = modifierEntries.length;
     appendModifiers(
       modifierEntries,
-      resolveAttributes(item),
+      attributes,
       resolvePassiveEffects(typeID),
       "frontierCreationModule",
     );
+    // Cycle 8 containers carry their volume directly in attribute 38.
+    // Other modules (including fuel stores) do not grant general cargo.
+    if (config.clientCompatibilityProfile === "frontier" && isCycle8Build(config.clientBuild) &&
+        getCreationModule(typeID)?.behavior === "container" && attributes?.[38] > 0 &&
+        !modifierEntries.slice(previousLength).some((e) => e.modifiedAttributeID === 38)) {
+      modifierEntries.push({
+        modifiedAttributeID: 38, operation: DOGMA_OP_MOD_ADD,
+        value: attributes[38], stackingPenalized: false,
+      });
+    }
   }
 
   return modifierEntries;
@@ -252,6 +271,12 @@ function normalizeCreationState(value, options = {}) {
     return null;
   }
 
+  if (value.version === ASSEMBLY_VERSION) {
+    const state = cloneValue(value);
+    if (!Array.isArray(state.modules)) return null;
+    for (const module of state.modules) module.abilities = getCreationModuleAbilities(module.typeID, options);
+    return state;
+  }
   const templateTypeID = toInt(value.templateTypeID, 0);
   if (templateTypeID <= 0) {
     return null;
@@ -490,7 +515,7 @@ function reconcileCreationModuleFittingFlags(item, characterID, state) {
   return { success: true, data: { changes } };
 }
 
-function ensureCreationState(item, characterID) {
+function ensureCreationState(item, characterID, newAssemblyTemplateID) {
   const canonicalItem =
     findItemById(toInt(item && item.itemID, 0)) || item;
   const ownerID = toInt(characterID, 0);
@@ -501,12 +526,35 @@ function ensureCreationState(item, characterID) {
   ) {
     return { success: false, errorMsg: "CREATION_ITEM_NOT_OWNED" };
   }
-  const template = getCreationTemplate(canonicalItem && canonicalItem.typeID);
+  let template = getCreationTemplate(canonicalItem && canonicalItem.typeID);
   if (!template) {
     return { success: false, errorMsg: "CREATION_TEMPLATE_NOT_FOUND" };
   }
 
   const existing = readCreationState(canonicalItem);
+  if (!existing && template.templateID && newAssemblyTemplateID !== undefined) {
+    template = getAssemblyTemplate(newAssemblyTemplateID);
+    if (!template?.composition) return { success: false, errorMsg: "ASSEMBLY_TEMPLATE_MISSING" };
+  }
+  if (template.templateID) {
+    if (existing) {
+      template = getAssemblyTemplate(existing.templateID);
+      if (!template || !validateAssemblyInventory(canonicalItem, template, existing,
+        findItemById, CREATION_FITTING_FLAG_ID)) {
+        return { success: false, errorMsg: "ASSEMBLY_INVENTORY_MISMATCH" };
+      }
+      const reconciled = reconcileCreationModuleFittingFlags(canonicalItem, characterID, existing);
+      if (!reconciled.success) return reconciled;
+      return { success: true, data: { item: canonicalItem, state: existing, template, seeded: false,
+        moduleFittingChanges: reconciled.data.changes } };
+    }
+    if (parseCustomInfo(canonicalItem.customInfo)[CREATION_STATE_KEY] != null) {
+      return { success: false, errorMsg: "ASSEMBLY_STATE_INVALID" };
+    }
+    return seedAssembly(canonicalItem, template, {
+      grantItemsToCharacterLocation, updateShipItem, removeInventoryItem,
+    }, CREATION_FITTING_FLAG_ID, customInfoWithCreationState);
+  }
   if (
     existing &&
     existing.templateTypeID === toInt(canonicalItem.typeID, 0)
@@ -919,7 +967,12 @@ function syncInventoryChangesForSession(session, changes) {
   }
 }
 
-function commitCreationDraft(item, characterID, rawChanges, session) {
+function projectAssembly(item, state, template, changes, links) {
+  return stageAssemblyChanges(item, state, template, changes, links,
+    require("../inventory/itemStore"), CREATION_FITTING_FLAG_ID, buildDiagnostic);
+}
+
+function commitCreationDraft(item, characterID, rawChanges, session, links = null) {
   const ensured = ensureCreationState(item, characterID);
   if (!ensured.success) {
     return {
@@ -931,7 +984,9 @@ function commitCreationDraft(item, characterID, rawChanges, session) {
   }
 
   const changes = Array.isArray(rawChanges) ? rawChanges : [];
-  const staged = stageCreationChanges(
+  const staged = ensured.data.state.version === ASSEMBLY_VERSION
+    ? projectAssembly(ensured.data.item, ensured.data.state, ensured.data.template, rawChanges, links)
+    : stageCreationChanges(
     ensured.data.state,
     ensured.data.template,
     item.itemID,
@@ -1055,7 +1110,10 @@ function getCreationDogmaContext(item, characterID) {
     success: true,
     data: {
       ...ensured.data,
+      // Layout sections are inventory, not fitted dogma modules. Godma
+      // rejects section flag 186 while priming the pilot's location.
       moduleItems,
+      composition: buildAssemblyComposition(ensured.data.template, ensured.data.state, moduleItems),
       shipAttributeModifierEntries: [
         ...moduleModifierEntries,
         ...buildCreationIntrinsicShipAttributeModifierEntries(
@@ -1163,12 +1221,14 @@ module.exports = {
   buildCreationIntrinsicShipAttributeModifierEntries,
   buildCreationShipAttributeModifierEntries,
   commitCreationDraft,
+  customInfoWithCreationState,
   ensureCreationState,
   filterCreationModuleInventoryItems,
   getCreationDogmaContext,
   getCreationModuleAbilities,
   isCreationModuleOnline,
   normalizeCreationState,
+  projectAssembly,
   readCreationState,
   setCreationModuleOnlineState,
   setCreationPowerState,

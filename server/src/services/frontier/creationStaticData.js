@@ -14,6 +14,10 @@ const CREATION_TABLES = Object.freeze([
 ]);
 
 let indexes = null;
+// Cycle 8 has a generic inventory type and separate, small template IDs.
+// These are local spawn defaults. Never look up a template by a module type.
+const ASSEMBLY_TYPE_ID = 95968;
+const ASSEMBLY_DEFAULTS = new Map([[ASSEMBLY_TYPE_ID, 1], [97520, 16]]);
 
 function toInt(value, fallback = 0) {
   const numeric = Number(value);
@@ -65,7 +69,17 @@ function getCreationPart(typeID) {
 }
 
 function getCreationTemplate(typeID) {
-  return cloneValue(getIndexes().templates.get(toInt(typeID, 0)) || null);
+  const id = toInt(typeID, 0);
+  const templates = getIndexes().templates;
+  if (templates.get(1)?.templateID === 1) {
+    return getAssemblyTemplate(ASSEMBLY_DEFAULTS.get(id));
+  }
+  return cloneValue(templates.get(id) || null);
+}
+
+function getAssemblyTemplate(templateID) {
+  const row = getIndexes().templates.get(toInt(templateID, 0));
+  return row?.templateID && row.layout ? cloneValue(row) : null;
 }
 
 function isCreationModuleType(typeID) {
@@ -78,6 +92,8 @@ function resetCreationStaticDataForTests() {
 }
 
 module.exports = {
+  ASSEMBLY_TYPE_ID,
+  getAssemblyTemplate,
   CREATION_TABLES,
   getCreationHardpointType,
   getCreationModule,

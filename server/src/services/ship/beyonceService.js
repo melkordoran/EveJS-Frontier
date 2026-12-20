@@ -1,3 +1,4 @@
+const { isCycle8Build } = require("../../common/frontierBuilds");
 const crypto = require("crypto");
 const path = require("path");
 
@@ -19,6 +20,11 @@ const {
   throwWrappedUserError,
 } = require(path.join(__dirname, "../../common/machoErrors"));
 const spaceRuntime = require(path.join(__dirname, "../../space/runtime"));
+const {
+  createFlightInputReceiver,
+  decodeFlightInputs,
+} = require("../../space/destiny/commands/frontierFlightInputs");
+const cycle8 = config.clientCompatibilityProfile === "frontier" && isCycle8Build(config.clientBuild);
 const {
   normalizePersistentEntityID,
 } = require(path.join(
@@ -1635,6 +1641,8 @@ class BeyonceService extends BaseService {
   constructor() {
     super("beyonce");
     this.reuseBoundObjectForSession = true;
+    this.receiveFlightInputs = createFlightInputReceiver();
+    this.flightDiagnostics = new WeakMap();
   }
 
   _getMovementThrottleNowMs() {
@@ -1768,6 +1776,15 @@ class BeyonceService extends BaseService {
     return buildDestinyConfigurationSettings(
       session && session.compatibilityProfile,
     );
+  }
+
+  Handle_OnClientSpaceReady(_args, session) {
+    // Cycle 8's heat-trap glow service sends this one-way signal on entering
+    // the space view, sometimes before the ballpark bind. There are no active
+    // cooling recipes in the sandbox. A repeated signal must not rebind or
+    // reset the ship when closing an overlay.
+    if (cycle8 && session?._space?.shipID) session._space.frontierViewReady = true;
+    return null;
   }
 
   Handle_GetFormations(args, session) {
@@ -2611,6 +2628,32 @@ class BeyonceService extends BaseService {
     );
     spaceRuntime.orbit(session, targetID, range);
     return null;
+  }
+
+  Handle_GetUpdatedItems(args, session) {
+    if (!cycle8) return null;
+    const ids = unwrapMarshalValue(args?.[0]);
+    const scene = spaceRuntime.getSceneForSession(session);
+    if (!scene || !Array.isArray(ids) || ids.length > 512) return null;
+    const items = [...new Set(ids)].filter((id) => Number.isSafeInteger(id) && id > 0)
+      .map((id) => scene.getEntityByID(id)).filter(Boolean);
+    // sendSlimItemChangesToSession checks session visibility before sending.
+    scene.sendSlimItemChangesToSession(session, items);
+    return null;
+  }
+
+  Handle_CmdSetFlightInputs(args, session) {
+    if (!cycle8 || !session?._space) return null;
+    const packet = decodeFlightInputs(unwrapMarshalValue(args));
+    const response = this.receiveFlightInputs(session, packet, (accepted) =>
+      spaceRuntime.getSceneForSession(session)?.applyFlightInputs(session, accepted));
+    const outcome = response?.[1]?.items[0] ?? "malformed";
+    if (this.flightDiagnostics.get(session) !== outcome) {
+      this.flightDiagnostics.set(session, outcome);
+      const names = packet?.calls.map(([name]) => name).join(",") || "invalid";
+      log.info(`[Beyonce] Cycle 8 flight result=${outcome} setters=${names}`);
+    }
+    return response;
   }
 
   Handle_CmdSetSpeedFraction(args, session) {

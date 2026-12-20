@@ -1,5 +1,7 @@
 "use strict";
 
+const { isCycle8Build } = require("../src/common/frontierBuilds");
+
 const assert = require("node:assert/strict");
 const test = require("node:test");
 
@@ -34,7 +36,8 @@ const OWNER_ID = 140000003;
 const VISITOR_ID = 140000002;
 const SOLAR_SYSTEM_ID = 30000004;
 const STORAGE_TYPE_ID = 77917;
-const SHIP_TYPE_ID = 95276;
+const cycle8 = isCycle8Build(require("../src/config").clientBuild);
+const SHIP_TYPE_ID = cycle8 ? 95968 : 95276;
 const MATERIAL_TYPE_ID = 78423; // Water Ice, 0.1 m³ per unit
 const CARGO_FLAG = 5;
 const STORAGE_FLAG = 66;
@@ -378,8 +381,8 @@ test("withdraw rejects fitting flags without losing stored quantities", () => {
 
   assert.equal(
     smartStorageUnitRuntime._testing.getShipCargoCapacity(OWNER_ID, creation),
-    288,
-    "the default Creation's eight cargo modules each contribute 36 m³",
+    cycle8 ? 12.3 : 288,
+    "the active build's starter container modules set the cargo budget",
   );
   const overCapacity = smartStorageUnitRuntime.prepareStorageWithdraw({
     access: createAccess(creation),

@@ -1,6 +1,9 @@
 const fs = require("fs");
 const path = require("path");
 const tls = require("tls");
+const {
+  activeLocalSession, consumeChatTicket, createLocalChatListener, localChatEnabled,
+} = require("./frontierLocalChat");
 
 const log = require(path.join(__dirname, "../../utils/logger"));
 const rotatingLog = require(path.join(__dirname, "../../utils/rotatingLog"));
@@ -230,7 +233,7 @@ function sendXml(client, xml) {
   }
 
   client.socket.write(xml);
-  writeTranscript("OUT", xml);
+  if (!client.localChat) writeTranscript("OUT", xml);
 }
 
 function getClientRoomBacklogCursorMap(client) {
@@ -548,6 +551,10 @@ function getRoomDescriptor(roomJid, client = null) {
 }
 
 function findSessionForClient(client) {
+  if (client.localChat) {
+    const session = client.gameSession;
+    return activeLocalSession(session, Number(client.userName)) ? session : null;
+  }
   const expectedUser = String(client.userName || "").trim().toLowerCase();
   const expectedCharId = Number.parseInt(expectedUser, 10);
   if (!expectedUser) {
@@ -2136,6 +2143,7 @@ function unregisterCharacterSession(session) {
 
     removeClientFromRooms(client);
     client.lastRoomJid = "";
+    if (client.gameSession === session) client.socket.destroy();
   }
 
   // R7b: a socketless (web) corp member never had an XMPP client to unavailable-
@@ -2221,6 +2229,7 @@ function handleJoinPresence(client, xml) {
         )
       : [];
   addRoomMember(descriptor.normalizedRoomJid, client);
+  if (client.localChat) log.info(`[XMPP] Room joined (${descriptor.kind})`);
 
   sendXml(
     client,
@@ -2444,7 +2453,7 @@ function handleGroupMessage(client, xml) {
       refreshSessionChatRolePresence(session);
     }
 
-    log.debug(`[XMPP] Command from ${client.userName}: ${body}`);
+    if (!client.localChat) log.debug(`[XMPP] Command from ${client.userName}: ${body}`);
     sendSystemMessageToClient(client, roomJid, responseMessage);
     return;
   }
@@ -3145,13 +3154,15 @@ function subscribeCorpChatBridge(emitter) {
 
 subscribeLocalChatBridge();
 
-function handleSocket(socket) {
+function handleSocket(socket, localChat = false) {
+  socket.setEncoding("utf8");
   const client = {
     socket,
     buffer: "",
     stage: "stream1",
     userName: "capsuleer",
-    password: "",
+    localChat,
+    gameSession: null,
     boundJid: buildXmppUserJid("capsuleer", "eveclient"),
     nick: "capsuleer",
     lastRoomJid: "",
@@ -3167,12 +3178,20 @@ function handleSocket(socket) {
   connectedClients.add(client);
 
   socket.on("data", (chunk) => {
-    const xmlChunk = chunk.toString("utf8");
-    client.buffer += xmlChunk;
-    writeTranscript("IN ", xmlChunk);
+    if (client.gameSession && !findSessionForClient(client)) {
+      socket.destroy();
+      return;
+    }
+    client.buffer += chunk;
+    if (client.buffer.length > (client.stage === "ready" ? 1048576 : 16384)) {
+      socket.destroy();
+      return;
+    }
+    // Never transcribe a SASL exchange, including fragments split across reads.
+    if (!localChat && client.stage === "ready") writeTranscript("IN ", chunk);
 
     try {
-      if (client.stage === "stream1" && client.buffer.includes("<stream:stream")) {
+      if (client.stage === "stream1" && /<stream:stream\b[^>]*>/.test(client.buffer)) {
         sendXml(
           client,
           `<?xml version='1.0'?><stream:stream from='${escapeXml(getXmppDomain())}' id='evejs' version='1.0' xmlns='jabber:client' xmlns:stream='http://etherx.jabber.org/streams'><stream:features><mechanisms xmlns='urn:ietf:params:xml:ns:xmpp-sasl'><mechanism>PLAIN</mechanism></mechanisms></stream:features>`,
@@ -3182,10 +3201,18 @@ function handleSocket(socket) {
         return;
       }
 
-      if (client.stage === "auth" && client.buffer.includes("<auth")) {
+      if (client.stage === "auth" && client.buffer.includes("</auth>")) {
         const auth = parsePlainAuth(client.buffer);
         client.userName = auth.userName;
-        client.password = auth.password;
+        if (localChat) {
+          client.gameSession = consumeChatTicket(auth.userName, auth.password);
+          if (!client.gameSession) {
+            log.warn("[XMPP] Rejected missing, invalid or expired local chat ticket");
+            client.stage = "rejected";
+            socket.end("<failure xmlns='urn:ietf:params:xml:ns:xmpp-sasl'><not-authorized/></failure>");
+            return;
+          }
+        }
         client.boundJid = buildBoundJid(client);
 
         sendXml(
@@ -3199,7 +3226,7 @@ function handleSocket(socket) {
 
       if (
         client.stage === "stream2" &&
-        client.buffer.includes("<stream:stream")
+        /<stream:stream\b[^>]*>/.test(client.buffer)
       ) {
         sendXml(
           client,
@@ -3210,7 +3237,7 @@ function handleSocket(socket) {
         return;
       }
 
-      if (client.stage === "bind" && client.buffer.includes("<bind")) {
+      if (client.stage === "bind" && client.buffer.includes("<bind") && client.buffer.includes("</iq>")) {
         const id = extractId(client.buffer);
         const requestedResource = extractBindResource(client.buffer);
         if (requestedResource) {
@@ -3226,11 +3253,12 @@ function handleSocket(socket) {
         return;
       }
 
-      if (client.stage === "session" && client.buffer.includes("<session")) {
+      if (client.stage === "session" && client.buffer.includes("<session") && client.buffer.includes("</iq>")) {
         const id = extractId(client.buffer);
         sendXml(client, `<iq type='result' id='${escapeXml(id)}'/>`);
         client.buffer = "";
         client.stage = "ready";
+        if (localChat) log.info("[XMPP] Local chat session ready");
         return;
       }
 
@@ -3259,14 +3287,18 @@ function startXmppStub() {
     return server;
   }
 
-  server = tls.createServer(
+  const localChat = localChatEnabled(config);
+  const tlsServer = tls.createServer(
     {
       ...readTlsCredentials(),
       minVersion: "TLSv1",
       maxVersion: "TLSv1.3",
     },
-    handleSocket,
+    socket => handleSocket(socket, localChat),
   );
+  server = localChat
+    ? createLocalChatListener(tlsServer, socket => handleSocket(socket, true))
+    : tlsServer;
   server.listen(config.xmppServerPort, config.xmppServerBindHost, () => {
     log.success(
       `[XMPP] stub chat listener running on ${config.xmppServerBindHost}:${config.xmppServerPort}`,
@@ -3275,13 +3307,13 @@ function startXmppStub() {
   server.on("error", (error) => {
     log.err(`[XMPP] stub server error: ${error.message}`);
   });
-  server.on("secureConnection", (socket) => {
+  tlsServer.on("secureConnection", (socket) => {
     writeTranscript(
       "TLSOK",
       `${socket.remoteAddress || "unknown"}:${socket.remotePort || 0}`,
     );
   });
-  server.on("tlsClientError", (error, socket) => {
+  tlsServer.on("tlsClientError", (error, socket) => {
     writeTranscript(
       "TLSERR",
       `${socket.remoteAddress || "unknown"}:${socket.remotePort || 0} ${error.message}`,
@@ -3311,6 +3343,7 @@ module.exports.__test__ = {
   handleGroupMessage,
   handleJoinPresence,
   handleReadyIq,
+  handleSocket,
   hasConnectedClientForCharacter,
   normalizeRoomJid,
   registerClient(client) {

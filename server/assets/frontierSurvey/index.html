@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Stillness survey | EveJS Frontier</title>
+  <link rel="stylesheet" href="survey.css">
+  <script src="survey.js" defer></script>
+</head>
+<body>
+<header>
+  <div><p class="kicker">EveJS Frontier <span id="build"></span></p><h1>Stillness survey</h1></div>
+  <p class="stamp" id="date">Reading local observations…</p>
+</header>
+<main>
+  <p id="error" role="alert" hidden></p>
+  <section id="totals" aria-label="Survey coverage"></section>
+  <div id="layout" hidden>
+    <aside>
+      <label for="search">Find a system</label>
+      <input id="search" type="search" placeholder="Name, region, or ID" autocomplete="off">
+      <div class="filters"><label><input id="visited" type="checkbox"> Visited</label>
+        <label><input id="links" type="checkbox"> Gate links</label></div>
+      <div class="row"><span id="found" aria-live="polite"></span><span id="unit">Range · ly</span></div>
+      <nav id="systems" aria-label="Observed systems"></nav>
+    </aside>
+    <article aria-label="System details">
+      <div class="row title"><div><p id="region" class="kicker"></p><h2 id="name"></h2></div><span id="state"></span></div>
+      <p id="range"></p>
+      <p id="systemFields"></p>
+      <p id="travel" class="kicker" hidden></p>
+      <section class="box">
+        <div class="row"><h3>Recorded route</h3><button id="flip" type="button">Swap ends</button></div>
+        <div class="routeInputs">
+          <label>From <select id="from"></select></label><span aria-hidden="true">→</span>
+          <label>To <select id="to"></select></label>
+        </div>
+        <div id="route" role="status"></div>
+        <p class="note">Each arrow follows a recorded direction. Routes are for reference only.</p>
+        <div id="gates" class="chips"></div>
+      </section>
+      <section id="survey" class="box"></section>
+      <section id="geometry" class="box" hidden>
+        <div class="row"><h3>Local landmarks</h3>
+          <label>Plane <select id="plane"><option>XZ</option><option>XY</option><option>YZ</option></select></label>
+        </div>
+        <p class="note">Local coordinates in metres, projected to scale. Select a point or use the list to inspect it.</p>
+        <svg id="plot" viewBox="0 0 600 300" role="group" aria-label="Measured positions in this system"></svg>
+        <div id="legend"></div>
+        <div class="row"><label for="marks">Selected landmark</label><select id="marks"></select></div>
+        <p id="coordinate"></p>
+      </section>
+      <section class="box">
+        <div class="row"><h3 id="objectCount">Charted objects</h3><select id="kind" aria-label="Filter objects"></select></div>
+        <div id="objects"></div>
+      </section>
+    </article>
+  </div>
+  <footer>Local observations from GHOST PROTOCOL. Galaxy directions and any unmeasured orbits in the playable map are generated locally.</footer>
+</main>
+</body>
+</html>

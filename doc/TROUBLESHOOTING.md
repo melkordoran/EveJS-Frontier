@@ -16,6 +16,30 @@ $stage = "$env:LOCALAPPDATA\EveJS-Frontier\windows\staged-client\3474408"
 .\StartFrontierServer.ps1 -Build 3474408 -Status
 ```
 
+### Stillness shows “Client Update Failed” after the game closes
+
+The official launcher can report that a client is running when a helper has
+locked a file. Check the newest `eve-frontier-launcher-*.log` in
+`%APPDATA%\EVE Frontier\logs` for `BinaryCopyBlockedByProcessError` and the
+exact file path. Avoid sharing the full log, which may include account data.
+
+If it names `stillness\bin64\ghostprotocol.exe`, a connected app such as
+Codex can keep the helper running after the game exits. This read-only check
+shows each helper's path and parent without printing its command line.
+
+```powershell
+Get-CimInstance Win32_Process -Filter "Name='ghostprotocol.exe'" |
+    Select-Object ProcessId, ExecutablePath, ParentProcessId,
+        @{Name='Parent'; Expression={
+            (Get-Process -Id $_.ParentProcessId -ErrorAction SilentlyContinue).ProcessName
+        }} | Format-List
+```
+
+Finish any active Ghost Protocol session, then quit the app holding the
+matching helper and retry Stillness in the official launcher. Reopen that
+app after the update finishes. Leave unrelated processes, the launcher
+cache and the EveJS runtime intact.
+
 ### The client cannot be discovered
 
 Pass the real channel/build directory explicitly:

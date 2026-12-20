@@ -246,14 +246,81 @@ def write_jsonl(out_dir, file_name, rows):
 
 
 def export_native_tables(request, out_dir, messages, report):
-    for resource_key, module_name, file_name in NATIVE_TABLES:
+    tables = list(NATIVE_TABLES)
+    if request.get("universe"):
+        tables = [t for t in tables if t[0] not in ("agentTypes", "creationHardpointTypes", "stationOperations")]
+        with open(os.path.join(os.path.dirname(__file__), "cycle8-tables.json"), encoding="utf8") as handle:
+            for key, loader in json.load(handle).items():
+                tables.append((key, f"{loader}Loader", f"{key}.jsonl"))
+    for resource_key, module_name, file_name in tables:
         loader = importlib.import_module(module_name)
         table = loader.load(resource_path(request, resource_key))
-        rows = (
-            native_row(resource_key, key, table[key], messages)
-            for key in sorted_keys(table)
-        )
-        report["outputs"][file_name] = write_jsonl(out_dir, file_name, rows)
+        def rows():
+            for key in sorted_keys(table):
+                row = native_row(resource_key, key, table[key], messages)
+                if request.get("universe") and resource_key == "creationTemplates":
+                    from frontier.creation.common.structure.template_layout import layout_from_template
+                    row["layout"] = layout_from_template(key).to_dict()
+                    row["composition"] = template_composition(row)
+                yield row
+        report["outputs"][file_name] = write_jsonl(out_dir, file_name, rows())
+
+
+def prepare_assembly_layouts(request):
+    """Adapt the client's offline FSD readers to its pure template geometry API."""
+    module = types.ModuleType("frontier.creation.common.data_loader")
+    parts = importlib.import_module("creation_partsLoader").load(resource_path(request, "creationParts"))
+    templates = importlib.import_module("creation_templatesLoader").load(resource_path(request, "creationTemplates"))
+    # The engine's live-reload bus is absent during a one-shot export.
+    module.CreationPartsLoader = types.SimpleNamespace(
+        GetData=lambda: parts, ConnectToOnReload=lambda *args: None,
+    )
+    module.get_creation_template = templates.get
+    sys.modules[module.__name__] = module
+    for name, key, loader in (
+        ("CreationModulesLoader", "creationModules", "creation_modulesLoader"),
+        ("CreationConnectorKindsLoader", "creationConnectorKinds", "creation_connector_kindsLoader"),
+    ):
+        mapping = importlib.import_module(loader).load(resource_path(request, key))
+        setattr(module, name, types.SimpleNamespace(
+            GetData=lambda data=mapping: data, ConnectToOnReload=lambda *args: None,
+        ))
+    # Composition uses geometry and hatch links. The game-only live dogma
+    # service isn't present in the exporter. The link reader imports just
+    # this constant from onlineability, which otherwise starts runtime services.
+    sys.modules.setdefault("dogma.data", types.ModuleType("dogma.data"))
+    name = "frontier.creation.common.onlineability"
+    sys.modules[name] = types.ModuleType(name)
+    sys.modules[name].NOT_FACING_AFT_HOLD = frozenset({0})
+
+
+def template_composition(row):
+    from frontier.creation.common.model import Creation
+    from frontier.creation.common.structure.composition import Composition
+    modules = {}
+    placements = {}
+    for slot, member in row["modules"].items():
+        if any(v != int(v) for v in member["position"] + member["rotation"]):
+            raise ValueError("Non-integral assembly grid coordinates")
+        # Use a nonzero temporary ID, then store the authored module slot.
+        item_id = int(slot) + 1
+        modules[item_id] = {"item_id": item_id, "type_id": member["type_id"]}
+        placements[item_id] = {
+            "section_id": member["part_id"],
+            "position": dict(zip("xyz", map(int, member["position"]))),
+            "rotation": dict(zip("xyz", map(int, member["rotation"]))),
+        }
+    links = [(link["output"] + 1, link["input"] + 1, link["kind"]) for link in row.get("links", [])]
+    creation = Creation.from_dict({
+        "item_id": 1_000_000, "type_id": 95968, "owner_id": 1,
+        "access_control": {"default": "owner"}, "layout": row["layout"],
+        "modules": modules, "placements": placements, "links": links,
+    })
+    result = Composition.from_creation(creation).to_dict()
+    for mount in result["hardpoints"]:
+        mount["attached_item_id"] -= 1
+    Composition.from_dict(result)
+    return result
 
 
 def load_static(resource, schema=None):
@@ -395,10 +462,8 @@ def frontier_dungeon_row(dungeon_id, dungeon, messages):
 
 
 def export_landscape_sites(request, out_dir, messages, report):
-    landscape_loader = importlib.import_module("landscapeLoader")
     ecosystem_loader = importlib.import_module("ecosystemLoader")
     dungeon_loader = importlib.import_module("dungeonsLoader")
-    landscapes = landscape_loader.load(resource_path(request, "landscapes"))
     ecosystems = ecosystem_loader.load(resource_path(request, "ecosystems"))
     dungeons = dungeon_loader.load(resource_path(request, "dungeons"))
 
@@ -428,7 +493,9 @@ def export_landscape_sites(request, out_dir, messages, report):
                 "_key": int(ecosystem_id),
                 "brokenWorldPatterns": broken_patterns,
                 "ecosystemID": int(ecosystem_id),
-                "entryDungeonID": entry_dungeon_id,
+                **({"entryPattern": to_plain(entry_pattern),
+                    "tags": to_plain(optional(ecosystem, "tags", []))}
+                   if request.get("universe") else {"entryDungeonID": entry_dungeon_id}),
                 "maxBrokenWorldPatterns": int(
                     optional(ecosystem, "maxBrokenWorldPatterns", 0) or 0
                 ),
@@ -467,6 +534,10 @@ def export_landscape_sites(request, out_dir, messages, report):
             for dungeon_id in sorted_keys(dungeons)
         ),
     )
+
+    if request.get("universe"):
+        return
+    landscapes = importlib.import_module("landscapeLoader").load(resource_path(request, "landscapes"))
 
     def rows():
         for solar_system_id in sorted_keys(landscapes):
@@ -757,13 +828,25 @@ def main():
         "releaseDate": None,
         "version": request["client"]["version"],
     }
+    if request.get("universe"):
+        sde_meta["universe"] = request["universe"]
     report["outputs"]["_sde.jsonl"] = write_jsonl(
         out_dir, "_sde.jsonl", iter((sde_meta,)),
     )
 
+    if request.get("universe"):
+        prepare_assembly_layouts(request)
     export_native_tables(request, out_dir, messages, report)
     export_landscape_sites(request, out_dir, messages, report)
-    export_universe_tables(request, out_dir, report)
+    if request.get("universe"):
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from local_universe import build_sandbox
+        graphics = importlib.import_module("graphicIDsLoader").load(resource_path(request, "graphicIDs"))
+        for table, rows in build_sandbox(out_dir, graphics, request["client"]["build"]).items():
+            name = table + ".jsonl"
+            report["outputs"][name] = write_jsonl(out_dir, name, rows)
+    else:
+        export_universe_tables(request, out_dir, report)
     print(json.dumps(report, sort_keys=True))
 
 

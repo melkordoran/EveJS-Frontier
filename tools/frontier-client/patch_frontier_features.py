@@ -17,6 +17,15 @@ import zipfile
 
 DEFAULT_CLIENT_BUILD = 3474408
 
+RESOURCE_SYNC_MODULE = "eve/client/script/dogma/clientDogmaLocation.pyc"
+RESOURCE_SYNC_METHOD = "DogmaLocation.OnModuleAttributeChanges"
+# The retail handler already mirrors these three damage-state numerators into
+# docked clientDogma. Frontier Creation uses the same notification contract for
+# its two current-resource numerators, but the handler otherwise ignores them.
+# Keep this allowlist explicit: instanceDataTypeAttributeIDs is far broader and
+# includes locally-derived Creation attributes that must not be rebased.
+RESOURCE_SYNC_CURRENT_ATTRIBUTE_IDS = (18, 5635)
+
 # These switches are deliberately narrow. Each one corresponds to a server
 # surface implemented and regression-tested by EveJS-Frontier. Do not turn the
 # rest of frontier.beta into a blanket "everything enabled" patch: most of
@@ -46,6 +55,7 @@ BUILD_MODULE_PATCHES = {
         "frontier/shell/common/const.pyc": (
             "HIDE_SHELL_IMPLANT_SYSTEM",
         ),
+        RESOURCE_SYNC_MODULE: (),
     },
 }
 
@@ -76,6 +86,19 @@ BUILD_PROFILES = {
             "source_code_sha256": "e7a195fbc655411a1ee49abc37a44e0a8a30287cf621165d064de28622c6aa61",
             "patched_member_sha256": "35188747970a852bbeaabdd4a5840a7be5beb2eb46d6dec8de1212610f9fa11c",
             "patched_code_sha256": "d81eed85f3c888fe31025c1420a7f6fbf7bf7d23cee34d409a245a04f2eb0437",
+        },
+        RESOURCE_SYNC_MODULE: {
+            "source_member_sha256": "aff82703076f37cdc977a3d53b53f9209deb137df19e27c8e340f32c3b58f0c6",
+            "source_code_sha256": "2038e38893aef7ea346cc80655a7a0bf282f4fc7e642777f2e4171a3eebcec96",
+            "source_method_code_sha256": "e1c7aafff2443dcdc7e17a9fd5c33b89e950f0c7e65137bc1accf4b94ecdc319",
+            "patched_member_sha256": "f8b0898d5c97e799ab1910b9b0a1165a56694ed5aa1ff90a207ab4a12ac3626c",
+            "patched_code_sha256": "a011523242aea78c964089129dc3f8d0100d3ffe9695ee6b143c71b0b8ecac69",
+            "patched_method_code_sha256": "e63dfb9ab847cfa66ddec816a604aa18a64149ce1546156884f3704f6d99e2cf",
+            "source_member_size": 92787,
+            "patched_member_size": 93023,
+            "method": RESOURCE_SYNC_METHOD,
+            "preservedDamageAttributeIDs": [3, 266, 264],
+            "currentResourceAttributeIDs": [18, 5635],
         },
     },
 }
@@ -220,6 +243,151 @@ def find_assignments(code, names):
     return assignments
 
 
+def find_code_object(code, qualname):
+    matches = []
+
+    def visit(candidate):
+        if candidate.co_qualname == qualname:
+            matches.append(candidate)
+        for constant in candidate.co_consts:
+            if isinstance(constant, types.CodeType):
+                visit(constant)
+
+    visit(code)
+    if len(matches) != 1:
+        raise FeaturePatchError(
+            f"Expected one {qualname} code object, found {len(matches)}."
+        )
+    return matches[0]
+
+
+def replace_code_object(code, target, replacement):
+    changed = False
+    constants = []
+    for constant in code.co_consts:
+        if constant is target:
+            constants.append(replacement)
+            changed = True
+        elif isinstance(constant, types.CodeType):
+            nested = replace_code_object(constant, target, replacement)
+            constants.append(nested)
+            changed = changed or nested is not constant
+        else:
+            constants.append(constant)
+    if not changed:
+        return code
+    return code.replace(co_consts=tuple(constants))
+
+
+def validate_resource_sync_method(method, patched):
+    if method.co_qualname != RESOURCE_SYNC_METHOD:
+        raise FeaturePatchError("Unexpected resource-sync method identity.")
+    if tuple(method.co_varnames[:10]) != (
+        "self",
+        "changes",
+        "change",
+        "eventName",
+        "ownerID",
+        "itemID",
+        "attributeID",
+        "time",
+        "newValue",
+        "oldValue",
+    ):
+        raise FeaturePatchError("Resource-sync method arguments or locals changed.")
+    if patched:
+        if RESOURCE_SYNC_CURRENT_ATTRIBUTE_IDS not in method.co_consts:
+            raise FeaturePatchError("Patched current-resource allowlist is missing.")
+        if "damageStateAttributes" not in method.co_names:
+            raise FeaturePatchError("Patched method lost its damage-state gate.")
+        if method.co_names.count("ScatterEvent") != 1:
+            raise FeaturePatchError("Patched method changed damage event dispatch.")
+    else:
+        instructions = {
+            instruction.offset: instruction
+            for instruction in dis.get_instructions(method)
+        }
+        expected = (
+            (1036, "LOAD_FAST", "attributeID"),
+            (1038, "LOAD_FAST", "self"),
+            (1040, "LOAD_ATTR", "dogmaStaticMgr"),
+            (1060, "LOAD_ATTR", "damageStateAttributes"),
+            (1080, "CONTAINS_OP", 0),
+            (1082, "POP_JUMP_IF_FALSE", 1248),
+        )
+        actual = tuple(
+            (
+                offset,
+                instructions[offset].opname,
+                instructions[offset].argval,
+            )
+            for offset, _opname, _argval in expected
+        )
+        if actual != expected:
+            raise FeaturePatchError(
+                "Retail resource-sync predicate no longer matches its proven shape."
+            )
+
+
+def build_resource_sync_method(source_method):
+    # Recompile only this authenticated method so the new resource branch has
+    # its own control flow and does not emit the damage-only ScatterEvent. The
+    # surrounding module, archive member, globals, and every other method stay
+    # byte-for-byte untouched.
+    source = """\
+class DogmaLocation:
+    def OnModuleAttributeChanges(self, changes):
+        changes.sort(key=lambda change: change[4])
+        for change in changes:
+            try:
+                eventName, ownerID, itemID, attributeID, time, newValue, oldValue, _ = change
+                if attributeID == const.attributeQuantity:
+                    if isinstance(itemID, tuple) and not self.IsItemLoaded(itemID[0]):
+                        self.LogInfo("got an module attribute change and the item wasn't loaded", itemID)
+                        continue
+                    if newValue == 0:
+                        self.SetAttributeValue(itemID, const.attributeQuantity, newValue)
+                        self.UnfitAndUnloadItem(itemID[0], itemID)
+                    else:
+                        if itemID != self.GetSubLocation(itemID[0], itemID[1]):
+                            self.FitItemToLocation(itemID[0], itemID, itemID[1])
+                        self.dogma_item_registry.get_dogma_item(itemID).attributes[attributeID].SetBaseValue(newValue)
+                elif attributeID == const.attributeIsOnline:
+                    if not self.IsItemLoaded(itemID):
+                        continue
+                    dogmaItem = self.SafeGetDogmaItem(itemID)
+                    shipID = dogmaItem.GetShipID()
+                    if shipID is not None and not self.IsItemLoaded(shipID):
+                        self.LogInfo("got a module online attribute change and the ship wasn't loaded", itemID, shipID)
+                        continue
+                    if newValue == self.GetAttributeValue(itemID, const.attributeIsOnline):
+                        continue
+                    if newValue == 0:
+                        self.StopEffect(const.effectOnline, itemID)
+                    else:
+                        self.Activate(itemID, const.effectOnline)
+                elif self.IsItemLoaded(itemID) and attributeID in (18, 5635):
+                    dogmaItem = self.dogma_item_registry.get_dogma_item(itemID)
+                    dogmaItem.attributes[attributeID].SetBaseValue(newValue)
+                elif self.IsItemLoaded(itemID) and attributeID in self.dogmaStaticMgr.damageStateAttributes:
+                    dogmaItem = self.dogma_item_registry.get_dogma_item(itemID)
+                    dogmaItem.attributes[attributeID].SetBaseValue(newValue)
+                    sm.ScatterEvent("OnDamageStateChanged", itemID, attributeID, newValue, oldValue)
+            except Exception:
+                log.LogException("OnModuleAttributeChanges::Unexpected exception", toMsgWindow=0)
+"""
+    compiled = compile(source, source_method.co_filename, "exec")
+    replacement = find_code_object(compiled, RESOURCE_SYNC_METHOD)
+    replacement = replacement.replace(
+        co_firstlineno=source_method.co_firstlineno,
+        co_filename=source_method.co_filename,
+        co_name=source_method.co_name,
+        co_qualname=source_method.co_qualname,
+    )
+    validate_resource_sync_method(replacement, patched=True)
+    return replacement
+
+
 def inspect_module_state(
     module_name,
     member,
@@ -227,6 +395,37 @@ def inspect_module_state(
     profile,
     module_patches=MODULE_PATCHES,
 ):
+    if module_name == RESOURCE_SYNC_MODULE:
+        member_digest = sha256_bytes(member)
+        code_digest = code_sha256(code)
+        if (
+            member_digest == profile["source_member_sha256"]
+            and code_digest == profile["source_code_sha256"]
+            and len(member) == profile["source_member_size"]
+        ):
+            method = find_code_object(code, RESOURCE_SYNC_METHOD)
+            if sha256_bytes(method.co_code) != profile["source_method_code_sha256"]:
+                raise FeaturePatchError("Source resource-sync method hash changed.")
+            validate_resource_sync_method(
+                method, patched=False
+            )
+            return "source"
+        if (
+            member_digest == profile["patched_member_sha256"]
+            and code_digest == profile["patched_code_sha256"]
+            and len(member) == profile["patched_member_size"]
+        ):
+            method = find_code_object(code, RESOURCE_SYNC_METHOD)
+            if sha256_bytes(method.co_code) != profile["patched_method_code_sha256"]:
+                raise FeaturePatchError("Patched resource-sync method hash changed.")
+            validate_resource_sync_method(
+                method, patched=True
+            )
+            return "patched"
+        raise FeaturePatchError(
+            f"{module_name} is not the supported source or patched module "
+            f"(member_sha256={member_digest}, code_sha256={code_digest})."
+        )
     assignments = find_assignments(code, module_patches[module_name])
     values = {instruction.argval for instruction in assignments.values()}
     member_digest = sha256_bytes(member)
@@ -276,6 +475,17 @@ def build_patched_member(
     profile,
     module_patches=MODULE_PATCHES,
 ):
+    if module_name == RESOURCE_SYNC_MODULE:
+        method = find_code_object(code, RESOURCE_SYNC_METHOD)
+        validate_resource_sync_method(method, patched=False)
+        patched_method = build_resource_sync_method(method)
+        patched_code = replace_code_object(code, method, patched_method)
+        patched_member = member[:16] + marshal.dumps(patched_code)
+        if code_sha256(patched_code) != profile["patched_code_sha256"]:
+            raise FeaturePatchError(f"Patched {module_name} code did not match.")
+        if sha256_bytes(patched_member) != profile["patched_member_sha256"]:
+            raise FeaturePatchError(f"Patched {module_name} member did not match.")
+        return patched_member
     assignments = find_assignments(code, module_patches[module_name])
     if any(instruction.argval is not True for instruction in assignments.values()):
         raise FeaturePatchError(f"{module_name} is not in the source-disabled state.")

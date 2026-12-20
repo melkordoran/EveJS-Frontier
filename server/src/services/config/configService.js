@@ -157,6 +157,10 @@ function getStaticLocationRowsById() {
   };
 
   for (const system of readStaticRows(TABLE.SOLAR_SYSTEMS)) {
+    if (system.surveyName) {
+      addLocation(system.regionID, system.regionName);
+      addLocation(system.constellationID, system.constellationName);
+    }
     addLocation(
       system.solarSystemID,
       system.solarSystemName,

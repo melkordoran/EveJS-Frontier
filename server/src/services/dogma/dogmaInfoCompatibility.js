@@ -9,6 +9,11 @@ const INSTANCE_ATTRIBUTE_ID_BY_FIELD = Object.freeze({
   skillPoints: 276,
 });
 
+const FRONTIER_ACTIVATION_SEED_ATTRIBUTE_IDS = Object.freeze([
+  18, // capacitor charge, absolute GJ
+  5635, // Frontier fuel charge, absolute units
+]);
+
 function usesTimestampedInfoAttributes(compatibilityProfile) {
   return String(compatibilityProfile || "").trim().toLowerCase() === "frontier";
 }
@@ -16,6 +21,7 @@ function usesTimestampedInfoAttributes(compatibilityProfile) {
 function normalizePackedInstanceRowForProfile(
   packedInstanceRow,
   compatibilityProfile,
+  attributeOverrides = null,
 ) {
   if (
     !usesTimestampedInfoAttributes(compatibilityProfile) ||
@@ -36,6 +42,29 @@ function normalizePackedInstanceRowForProfile(
     }
   }
 
+  const entryIndexByAttributeID = new Map(
+    entries.map(([attributeID], index) => [Number(attributeID), index]),
+  );
+  const overrideEntries = attributeOverrides instanceof Map
+    ? [...attributeOverrides.entries()]
+    : attributeOverrides && typeof attributeOverrides === "object"
+      ? Object.entries(attributeOverrides)
+      : [];
+  for (const [rawAttributeID, rawValue] of overrideEntries) {
+    const attributeID = Number(rawAttributeID);
+    const value = Number(rawValue);
+    if (!Number.isInteger(attributeID) || !Number.isFinite(value)) {
+      continue;
+    }
+    const existingIndex = entryIndexByAttributeID.get(attributeID);
+    if (existingIndex !== undefined) {
+      entries[existingIndex] = [attributeID, value];
+      continue;
+    }
+    entryIndexByAttributeID.set(attributeID, entries.length);
+    entries.push([attributeID, value]);
+  }
+
   return {
     type: "dict",
     entries,
@@ -45,6 +74,7 @@ function normalizePackedInstanceRowForProfile(
 function normalizeInstanceCacheForProfile(
   instanceCache,
   compatibilityProfile,
+  attributeOverridesByItemID = null,
 ) {
   if (
     !usesTimestampedInfoAttributes(compatibilityProfile) ||
@@ -57,19 +87,58 @@ function normalizeInstanceCacheForProfile(
 
   return {
     ...instanceCache,
-    entries: instanceCache.entries.map(([itemID, instanceAttributes]) => [
-      itemID,
-      normalizePackedInstanceRowForProfile(
-        instanceAttributes,
-        compatibilityProfile,
-      ),
-    ]),
+    entries: instanceCache.entries.map(([itemID, instanceAttributes]) => {
+      const attributeOverrides = attributeOverridesByItemID instanceof Map
+        ? attributeOverridesByItemID.get(itemID) ??
+          attributeOverridesByItemID.get(Number(itemID)) ??
+          attributeOverridesByItemID.get(String(itemID))
+        : attributeOverridesByItemID &&
+            typeof attributeOverridesByItemID === "object"
+          ? attributeOverridesByItemID[itemID]
+          : null;
+      return [
+        itemID,
+        normalizePackedInstanceRowForProfile(
+          instanceAttributes,
+          compatibilityProfile,
+          attributeOverrides,
+        ),
+      ];
+    }),
   };
+}
+
+function buildFrontierActivationSeedOverrides(itemID, attributes = {}) {
+  const numericItemID = Number(itemID);
+  if (
+    !Number.isInteger(numericItemID) ||
+    numericItemID <= 0 ||
+    !attributes ||
+    typeof attributes !== "object"
+  ) {
+    return null;
+  }
+
+  const attributeOverrides = {};
+  for (const attributeID of FRONTIER_ACTIVATION_SEED_ATTRIBUTE_IDS) {
+    if (!Object.prototype.hasOwnProperty.call(attributes, attributeID)) {
+      continue;
+    }
+    const value = Number(attributes[attributeID]);
+    if (Number.isFinite(value)) {
+      attributeOverrides[attributeID] = value;
+    }
+  }
+  if (Object.keys(attributeOverrides).length === 0) {
+    return null;
+  }
+  return new Map([[numericItemID, attributeOverrides]]);
 }
 
 function normalizeActivationStateForProfile(
   activationState,
   compatibilityProfile,
+  attributeOverridesByItemID = null,
 ) {
   if (
     usesTimestampedInfoAttributes(compatibilityProfile) &&
@@ -79,6 +148,7 @@ function normalizeActivationStateForProfile(
     normalizedState[0] = normalizeInstanceCacheForProfile(
       normalizedState[0],
       compatibilityProfile,
+      attributeOverridesByItemID,
     );
     return normalizedState;
   }
@@ -109,6 +179,7 @@ function normalizeInfoAttributesForProfile(
 }
 
 module.exports = {
+  buildFrontierActivationSeedOverrides,
   normalizeActivationStateForProfile,
   normalizeInfoAttributesForProfile,
   normalizeInstanceCacheForProfile,

@@ -1009,6 +1009,17 @@ class KeeperService extends BaseService {
     return dungeonTrackingRuntime.resolveCurrentDungeonInfoForSession(scene, session);
   }
 
+  Handle_GetCurrentDungeonRoomsForCharacter(args, session) {
+    const current = this.Handle_GetCurrentDungeonForCharacter(args, session);
+    const items = [];
+    if (current) {
+      const scene = spaceRuntime.getSceneForSession(session);
+      const position = scene?.getShipEntityForSession?.(session)?.dungeonCurrentRoomPosition;
+      items.push([current[0], current[1], position ?? null, current[2], current[3]]);
+    }
+    return { type: "list", items };
+  }
+
   Handle_ActivateAccelerationGate(args, session) {
     const gateEntityID = args && args.length > 0 ? args[0] : null;
     return activateAccelerationGateForSession(session, gateEntityID);

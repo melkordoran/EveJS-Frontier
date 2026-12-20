@@ -2105,7 +2105,7 @@ function logUnknownRequest(context) {
   );
 }
 
-function buildGatewayResponseForRequest(frameBuffer) {
+function buildGatewayResponseForRequest(frameBuffer, localDevelopment = false) {
   const startedAt = process.hrtime.bigint();
   const requestEnvelope = RequestEnvelope.decode(frameBuffer);
   const requestTypeName = normalizeGatewayRequestTypeName(
@@ -2181,6 +2181,7 @@ function buildGatewayResponseForRequest(frameBuffer) {
       result = gatewayServiceRegistry.handleRequest(
         requestTypeName,
         requestEnvelope,
+        localDevelopment,
       );
     } catch (error) {
       const emptySuccessResponseType = getEmptySuccessResponseType(requestTypeName);
@@ -2266,7 +2267,10 @@ function handleUnaryPing(stream, label) {
 function handleRequestsSendStream(stream) {
   initializeGrpcStream(stream);
   const parseChunk = createGrpcFrameParser((payload) => {
-    const responseBuffer = buildGatewayResponseForRequest(payload);
+    const socket = stream.session?.socket;
+    const localDevelopment = socket?.localPort === 26104 &&
+      socket.localAddress === "127.0.0.1" && socket.remoteAddress === "127.0.0.1";
+    const responseBuffer = buildGatewayResponseForRequest(payload, localDevelopment);
     stream.write(createGrpcFrame(responseBuffer));
   });
 

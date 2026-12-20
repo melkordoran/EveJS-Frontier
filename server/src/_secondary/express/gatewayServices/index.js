@@ -1,3 +1,4 @@
+const { isCycle8Build } = require("../../../common/frontierBuilds");
 const { createCompatibilityGatewayService } = require("./compatibilityGatewayService");
 const {
   createAssemblyGateGatewayService,
@@ -85,6 +86,13 @@ function createGatewayServiceRegistry(context) {
     createCompatibilityGatewayService(context),
   ];
 
+  const config = require("../../../config");
+  if (config.clientCompatibilityProfile === "frontier" && isCycle8Build(config.clientBuild)) {
+    const { createFrontierExplorationService } = require("./frontierExploration");
+    const { createFrontierFeatureFlags } = require("./frontierFeatureFlags");
+    services.unshift(createFrontierExplorationService(), createFrontierFeatureFlags());
+  }
+
   return {
     services,
     getEmptySuccessResponseType(requestTypeName) {
@@ -103,9 +111,9 @@ function createGatewayServiceRegistry(context) {
 
       return null;
     },
-    handleRequest(requestTypeName, requestEnvelope) {
+    handleRequest(requestTypeName, requestEnvelope, localDevelopment = false) {
       for (const service of services) {
-        const result = service.handleRequest(requestTypeName, requestEnvelope);
+        const result = service.handleRequest(requestTypeName, requestEnvelope, localDevelopment);
         if (result) {
           return result;
         }

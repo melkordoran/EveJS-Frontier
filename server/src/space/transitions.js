@@ -1291,13 +1291,14 @@ function buildSolarSystemSpawnState(solarSystemID) {
 
   const stargates = worldData.getStargatesForSystem(solarSystemID);
   if (stargates.length > 0) {
-    const stargate = stargates[0];
+    const stargate = stargates.find(gate => !gate.arrivalOnly) || stargates[0];
     return {
       anchorType: "stargate",
       anchorID: stargate.itemID,
       anchorName: stargate.itemName || `Stargate ${stargate.itemID}`,
       ...buildOffsetSpawnState(stargate, {
         minOffset: Math.max(resolveStargatePhysicalRadius(stargate) * 0.4, 5000),
+        clearance: system.surveyName ? 1500 : 0,
       }),
     };
   }
@@ -2609,6 +2610,12 @@ function restoreSpaceSession(session) {
     pendingUndockMovement: false,
     broadcast: true,
     emitSimClockRebase: false,
+    // In 3869583, GetFormations can beat the ship inventory List. The latter
+    // normally defers SetState until the client binds Michelle. Set the same
+    // flag at attach so the order of these two early requests cannot send
+    // the one-shot ego state before the client's ballpark is ready.
+    deferInitialBallparkStateUntilBind:
+      config.clientCompatibilityProfile === "frontier" && Number(config.clientBuild) === 3869583,
     deferUniverseSiteReconcile: true,
     universeSiteReconcileReason: "space-login",
   });

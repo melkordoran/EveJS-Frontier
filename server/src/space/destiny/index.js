@@ -1,5 +1,7 @@
 "use strict";
 
+const { isCycle8Build } = require("../../common/frontierBuilds");
+
 const path = require("path");
 
 const config = require(path.join(__dirname, "../../config"));
@@ -441,6 +443,11 @@ function buildSlimItemDict(entity) {
   }
 
   if (entity.kind === "ship") {
+    if (entity.composition && config.clientCompatibilityProfile === "frontier" &&
+        isCycle8Build(config.clientBuild)) {
+      const { marshalAssembly } = require("../../services/frontier/creationCompatibility");
+      entries.push(["composition", marshalAssembly(entity.composition)]);
+    }
     entries.push(["corpID", entity.corporationID || 0]);
     entries.push(["allianceID", entity.allianceID || 0]);
     entries.push(["warFactionID", entity.warFactionID || 0]);
@@ -847,6 +854,7 @@ function buildAddBalls2Payload(stateStamp, entities, simFileTime) {
     simFileTime,
     {
       compatibilityProfile: config.clientCompatibilityProfile,
+      clientBuild: config.clientBuild,
       encodeEntityBall,
       buildSlimItemDict,
       buildDamageState,
@@ -874,6 +882,7 @@ function buildSetStatePayload(
     effectStateEntries,
     {
       compatibilityProfile: config.clientCompatibilityProfile,
+      clientBuild: config.clientBuild,
       encodeEntityBall,
       buildSlimItemDict,
       buildSlimItemObject,

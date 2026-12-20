@@ -420,6 +420,12 @@ class InvBrokerService extends BaseService {
     return getDockedLocationID(session) || 0;
   }
 
+  Handle_GetVariantDetails() {
+    // Locally created inventory uses base types. Omit IDs with no variant,
+    // as required by the client's missing-variant cache.
+    return buildDict([]);
+  }
+
   _isUnanchoredStructureHullInventoryID(inventoryID) {
     const numericInventoryID = this._normalizeInventoryId(inventoryID, 0);
     return (

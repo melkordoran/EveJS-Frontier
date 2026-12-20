@@ -1,5 +1,7 @@
 "use strict";
 
+const { isCycle8Build } = require("../src/common/frontierBuilds");
+
 const assert = require("node:assert/strict");
 const test = require("node:test");
 
@@ -101,29 +103,42 @@ test("Frontier character creation starts in one initialized Creation", () => {
   const character = getCharacterRecord(characterID);
   const ship = findCharacterShipItem(characterID, character.shipID);
 
-  assert.equal(character.shipTypeID, 95276);
-  assert.equal(character.shipName, "Creation");
-  assert.equal(ship.typeID, 95276);
-  assert.equal(ship.itemName, "Creation");
+  const assembly = isCycle8Build(config.clientBuild);
+  const expectedTypeID = assembly ? 95968 : 95276;
+  const expectedCount = assembly ? 14 : 27;
+  assert.equal(character.shipTypeID, expectedTypeID);
+  assert.equal(character.shipName, assembly ? "Starter" : "Creation");
+  assert.equal(ship.typeID, expectedTypeID);
+  assert.equal(ship.itemName, character.shipName);
   assert.equal(
     listCharacterItems(characterID).some((item) => Number(item.typeID) === 87698),
     false,
   );
 
   const state = readCreationState(ship);
-  assert.equal(state.version, 1);
-  assert.equal(state.templateTypeID, 95276);
+  assert.equal(state.version, assembly ? 2 : 1);
+  assert.equal(state.templateTypeID, expectedTypeID);
   assert.equal(state.poweredOff, false);
-  assert.equal(state.modules.length, 27);
-  assert.equal(state.interiorPlacements.length, 21);
-  assert.equal(state.hardpoints.length, 7);
+  assert.equal(state.modules.length, expectedCount);
+  assert.equal(state.interiorPlacements.length, assembly ? 14 : 21);
+  assert.equal(state.hardpoints.length, assembly ? 0 : 7);
+  if (assembly) {
+    assert.equal(state.templateID, 1);
+    assert.equal(state.links.length, 4);
+    const [section] = listContainerItems(characterID, ship.itemID, 186);
+    assert.equal(section.typeID, 99225);
+    assert.deepEqual(Object.values(state.sectionIDs), [section.itemID]);
+    assert.ok(state.interiorPlacements.every((p) => p.partID === section.itemID));
+    assert.equal(Object.values(state.stores).find((s) => s.energy)?.energy, 100);
+    assert.equal(Object.values(state.stores).find((s) => s.fuel)?.fuel, 500);
+  }
 
   const moduleItems = listContainerItems(
     characterID,
     ship.itemID,
     CREATION_FITTING_FLAG_ID,
   );
-  assert.equal(moduleItems.length, 27);
+  assert.equal(moduleItems.length, expectedCount);
   assert.deepEqual(
     new Set(moduleItems.map((item) => Number(item.itemID))),
     new Set(state.modules.map((module) => Number(module.itemID))),
@@ -146,7 +161,7 @@ test("Frontier character creation starts in one initialized Creation", () => {
       ship.itemID,
       CREATION_FITTING_FLAG_ID,
     ).length,
-    27,
+    expectedCount,
   );
 
   const wrongOwnerEnsure = ensureCreationState(

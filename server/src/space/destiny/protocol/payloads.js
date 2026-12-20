@@ -1,6 +1,14 @@
 "use strict";
 
+// The manual-flight stream always addresses the pilot's ball. Group the
+// optional trailing vector forms here so inspection and routing agree.
+const FLIGHT_PAYLOAD_COUNTS = Object.freeze({
+  SetCommandSequence: 2, SetPitchRate: 2, SetHeading: 2, SetDesiredUp: 2,
+  SetRollRate: 2, SetAxisRate: 3, SetBrakeFraction: 2, SetStrafeLimit: 2, LevelRoll: 1,
+});
+
 const KNOWN_PAYLOAD_NAMES = Object.freeze([
+  ...Object.keys(FLIGHT_PAYLOAD_COUNTS),
   "AddBall",
   "AddBalls2",
   "BallNotGlobal",
@@ -55,6 +63,7 @@ const PAYLOAD_NAME_ALIASES = Object.freeze({
 });
 
 const MOVEMENT_CONTRACT_PAYLOAD_NAMES = Object.freeze([
+  ...Object.keys(FLIGHT_PAYLOAD_COUNTS),
   "GotoDirection",
   "GotoPoint",
   "LaunchMissile",
@@ -76,6 +85,7 @@ const STEERING_PAYLOAD_NAMES = Object.freeze([
 ]);
 
 const PAYLOAD_ARGUMENT_COUNTS = Object.freeze({
+  ...FLIGHT_PAYLOAD_COUNTS,
   AddBall: 17,
   AddBalls2: 1,
   BallNotGlobal: 1,
@@ -170,7 +180,17 @@ function isDestinyPayload(payload) {
     if (argumentCount === null) {
       return Buffer.isBuffer(payload[1]);
     }
-    return Array.isArray(payload[1]) && payload[1].length === argumentCount;
+    if (!Array.isArray(payload[1])) return false;
+    const args = payload[1];
+    if (canonicalName === "SetStrafingThrust" && args.length === 2) {
+      return Array.isArray(args[1]) && args[1].length === 3;
+    }
+    if (["SetHeading", "SetAxisRate", "SetRollRate"].includes(canonicalName) &&
+        args.length === argumentCount + 1) {
+      const last = args.at(-1);
+      return last == null || (Array.isArray(last) && last.length === 3);
+    }
+    return args.length === argumentCount;
   } catch (_error) {
     return false;
   }
@@ -219,6 +239,7 @@ function updatesContainMovementContractPayload(updates) {
 }
 
 module.exports = {
+  FLIGHT_PAYLOAD_COUNTS,
   KNOWN_PAYLOAD_NAMES,
   MOVEMENT_CONTRACT_PAYLOAD_NAMES,
   PAYLOAD_ARGUMENT_COUNTS,

@@ -15,6 +15,10 @@ $RepoRoot = [IO.Path]::GetFullPath($PSScriptRoot)
 Import-Module (Join-Path $RepoRoot 'tools\frontier-client\FrontierWindows.Common.psm1') -Force
 $StagedRoot = [IO.Path]::GetFullPath($StagedRoot)
 $marker = Read-FrontierStageMarker -StageRoot $StagedRoot
+$signedStage = Test-FrontierSignedBuild -Build $marker.build
+if ($signedStage -and -not $Check) {
+    throw 'Cycle 8 accepts only a signed retail copy. Use -Check for read-only verification.'
+}
 $node = Get-FrontierNodePath
 $python = Get-FrontierPython312Path -RepoRoot $RepoRoot
 $ca = Join-Path $RepoRoot 'server\certs\xmpp-ca-cert.pem'
@@ -55,6 +59,12 @@ foreach ($required in @(
 }
 
 function Assert-FrontierPlatformTrust {
+    if ($signedStage) {
+        $blue = Get-AuthenticodeSignature -LiteralPath (Join-Path $StagedRoot 'bin64\blue.pyd')
+        if ($blue.Status -ne [Management.Automation.SignatureStatus]::Valid) {
+            throw "Staged blue.pyd signature is invalid: $($blue.Status)"
+        }
+    }
     $exefile = Join-Path $StagedRoot 'bin64\exefile.exe'
     if (-not (Test-Path -LiteralPath $exefile -PathType Leaf)) {
         throw "Staged exefile.exe is missing: $exefile"

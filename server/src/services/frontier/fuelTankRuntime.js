@@ -18,10 +18,12 @@
  * - The client offers fuel from ship cargo (flag 5), the specialized fuel bay
  *   (flag 133), and — while docked — the hangar of the current station.
  *
- * Server model: the loaded amount persists as
+ * Legacy server model: the loaded amount persists as
  * `shipItem.conditionState.fuelCharge`, an absolute unit count (units, not
  * m3: the widget prints "<n> / <capacity> units" and capacity derives from
  * Creation FuelCapacityAdd modifiers independent of cargo volume).
+ * Build 3849587 adds a sixth LoadFuel argument (tankID). The authority
+ * for these ships is each installed bay's store, with a mirrored total.
  */
 const path = require("path");
 
@@ -69,11 +71,37 @@ function isSupportedFuelType(typeID, deps = {}) {
 }
 
 function getShipFuelCharge(shipItem) {
+  if (shipItem?.customInfo) {
+    const state = require("./creationRuntime").readCreationState(shipItem);
+    if (state?.templateID) return require("./assemblyRuntime").assemblyResources(state).fuel;
+  }
   const conditionState =
     shipItem && shipItem.conditionState && typeof shipItem.conditionState === "object"
       ? shipItem.conditionState
       : null;
   return Math.max(0, toFiniteNumber(conditionState && conditionState.fuelCharge, 0));
+}
+
+function planAssemblyLoad(state, fuelTypeID, tankID, quantity) {
+  const { assemblyResources } = require("./assemblyRuntime");
+  const resources = assemblyResources(state);
+  const tanks = resources.tanks.filter((t) => tankID == null || t.itemID === tankID);
+  if (!tanks.length) return { success: false, errorMsg: "FUEL_TANK_MISSING" };
+  const compatible = tanks.filter((t) => t.fuelTypeID === fuelTypeID);
+  if (!compatible.length) return { success: false, errorMsg: "FUEL_TYPE_UNSUPPORTED" };
+  const remainingCapacity = compatible.reduce((n, t) => n + Math.floor(t.capacity - t.fuel), 0);
+  if (quantity > remainingCapacity) {
+    return { success: false, errorMsg: "FUEL_TANK_OVERFLOW", params: { remainingCapacity } };
+  }
+  const next = structuredClone(state);
+  let outstanding = quantity;
+  for (const tank of compatible) {
+    const units = Math.min(outstanding, Math.floor(tank.capacity - tank.fuel));
+    next.stores[tank.itemID].fuel += units;
+    outstanding -= units;
+    if (!outstanding) break;
+  }
+  return { success: true, state: next, resources };
 }
 
 function normalizeRequestedFuelItemIDs(fuelItems) {
@@ -186,6 +214,8 @@ function loadFuelIntoShipTank({
   fuelItems = null,
   sourceLocationID = null,
   fuelCapacity = 0,
+  tankID = null,
+  assemblyState = null,
   dockedLocationID = null,
   deps = {},
 }) {
@@ -216,18 +246,22 @@ function loadFuelIntoShipTank({
   if (!shipItem || toInt(shipItem.ownerID, 0) !== ownerID) {
     return { success: false, errorMsg: "FUEL_SHIP_NOT_OWNED" };
   }
-  if (requestedQuantity <= 0) {
+  if (requestedQuantity <= 0 || !Number.isSafeInteger(Number(quantity))) {
     return { success: false, errorMsg: "FUEL_QUANTITY_INVALID" };
   }
   if (!isSupportedFuelType(numericTypeID, deps)) {
     return { success: false, errorMsg: "FUEL_TYPE_UNSUPPORTED" };
   }
 
-  const tankCapacity = Math.max(0, toFiniteNumber(fuelCapacity, 0));
+  const assembly = assemblyState?.templateID
+    ? planAssemblyLoad(assemblyState, numericTypeID, tankID, requestedQuantity) : null;
+  if (assembly && !assembly.success) return assembly;
+  if (!assembly && tankID != null) return { success: false, errorMsg: "FUEL_TANK_MISSING" };
+  const tankCapacity = assembly?.resources.fuelCapacity ?? Math.max(0, toFiniteNumber(fuelCapacity, 0));
   if (tankCapacity <= 0) {
     return { success: false, errorMsg: "FUEL_TANK_MISSING" };
   }
-  const previousFuelCharge = Math.min(getShipFuelCharge(shipItem), tankCapacity);
+  const previousFuelCharge = assembly?.resources.fuel ?? Math.min(getShipFuelCharge(shipItem), tankCapacity);
   const remainingCapacity = Math.floor(tankCapacity - previousFuelCharge);
   if (requestedQuantity > remainingCapacity) {
     return {
@@ -237,15 +271,22 @@ function loadFuelIntoShipTank({
     };
   }
 
+  const ids = normalizeRequestedFuelItemIDs(fuelItems);
+  if (assembly && fuelItems != null && (!Array.isArray(fuelItems) || !ids.length ||
+      ids.length !== fuelItems.length)) return { success: false, errorMsg: "FUEL_SOURCE_INSUFFICIENT" };
   const sourceStacks = collectFuelSourceStacks({
     characterID: ownerID,
     shipID: numericShipID,
     fuelTypeID: numericTypeID,
-    fuelItemIDs: normalizeRequestedFuelItemIDs(fuelItems),
+    fuelItemIDs: ids,
     sourceLocationID,
     dockedLocationID,
     deps,
   });
+  if (assembly && (ids.length > sourceStacks.length || sourceStacks.some((stack) =>
+    !(stack.locationID === numericShipID && [FLAG_CARGO, FLAG_SPECIALIZED_FUEL_BAY].includes(stack.flagID)) &&
+    !(dockedLocationID > 0 && stack.locationID === dockedLocationID && stack.flagID === FLAG_HANGAR)
+  ))) return { success: false, errorMsg: "FUEL_SOURCE_INSUFFICIENT" };
   const availableQuantity = sourceStacks.reduce(
     (total, item) => total + getStackQuantity(item),
     0,
@@ -297,6 +338,8 @@ function loadFuelIntoShipTank({
   );
   const updateResult = updateShipItem(numericShipID, (currentItem) => ({
     ...currentItem,
+    ...(assembly ? { customInfo: require("./creationRuntime")
+      .customInfoWithCreationState(currentItem, assembly.state) } : {}),
     conditionState: {
       ...(currentItem.conditionState || {}),
       fuelCharge: nextFuelCharge,

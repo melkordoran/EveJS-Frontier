@@ -1,4 +1,6 @@
+const { isCycle8Build } = require("../../common/frontierBuilds");
 const BaseService = require("../baseService");
+const config = require("../../config");
 const log = require("../../utils/logger");
 const { throwWrappedUserError } = require("../../common/machoErrors");
 const {
@@ -43,6 +45,8 @@ function buildShellDbData(item) {
   }
   return buildDict([
     ["shellID", Number(item.itemID)],
+    ...(isCycle8Build(config.clientBuild) && config.clientCompatibilityProfile === "frontier"
+      ? [["shellTypeID", Number(item.typeID)]] : []),
     ["shellUniqueID", String(item.itemID)],
     ["shellName", String(item.itemName || "Blank Shell")],
     ["shellCrownID", null],
@@ -190,6 +194,10 @@ class ShellManagerService extends BaseService {
   }
 
   Handle_get_active_implant() {
+    return null;
+  }
+
+  Handle_get_worn_raiment() {
     return null;
   }
 

@@ -5,6 +5,9 @@ import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
+import cycle8Tables from "./cycle8-tables.json" with { type: "json" };
+import { signedClientForBuild } from "../frontier-client/signed-clients.mjs";
+import { validateCycle8 } from "./lib/validate-cycle8.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, "../..");
@@ -117,43 +120,7 @@ async function readJsonl(snapshot, fileName, onRecord = () => {}) {
   return { count, keys };
 }
 
-async function validateSnapshot(snapshot) {
-  const manifestPath = path.join(snapshot, "frontier-extraction-manifest.json");
-  assert(fs.existsSync(manifestPath), `Snapshot manifest not found: ${manifestPath}`);
-  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-  assert(manifest.format === "evejs-frontier-static-v1", "Unrecognized snapshot format");
-
-  for (const fileName of REQUIRED_FILES) {
-    const metadata = manifest.outputs[fileName];
-    assert(metadata, `Manifest is missing required output: ${fileName}`);
-    const filePath = path.join(snapshot, fileName);
-    assert(fs.existsSync(filePath), `Snapshot file is missing: ${fileName}`);
-    assert(fs.statSync(filePath).size === metadata.bytes, `Byte size mismatch: ${fileName}`);
-    assert(sha256File(filePath) === metadata.sha256, `SHA-256 mismatch: ${fileName}`);
-  }
-
-  const observedCounts = new Map();
-  async function load(fileName, onRecord) {
-    const result = await readJsonl(snapshot, fileName, onRecord);
-    observedCounts.set(fileName, result.count);
-    return result;
-  }
-
-  const categoryIDs = (await load("categories.jsonl")).keys;
-  const groupCategory = new Map();
-  const groups = await load("groups.jsonl", (row) => {
-    groupCategory.set(Number(row._key), Number(row.categoryID));
-  });
-  for (const [groupID, categoryID] of groupCategory) {
-    assert(categoryIDs.has(String(categoryID)), `Group ${groupID} references category ${categoryID}`);
-  }
-
-  const types = await load("types.jsonl", (row) => {
-    assert(groupCategory.has(Number(row.groupID)), `Type ${row._key} references group ${row.groupID}`);
-    assert(row.name && typeof row.name.en === "string", `Type ${row._key} has no English name`);
-  });
-  const typeIDs = types.keys;
-
+async function validateLegacyCreation(load, typeIDs) {
   const creationHardpointTypeIDs = (
     await load("creationHardpointTypes.jsonl")
   ).keys;
@@ -218,6 +185,65 @@ async function validateSnapshot(snapshot) {
   });
   assert(creationParts.count > 0, "Frontier creation data contains no hull parts");
   assert(creationTemplates.count > 0, "Frontier creation data contains no ship templates");
+}
+
+async function validateSnapshot(snapshot) {
+  const manifestPath = path.join(snapshot, "frontier-extraction-manifest.json");
+  assert(fs.existsSync(manifestPath), `Snapshot manifest not found: ${manifestPath}`);
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  assert(manifest.format === "evejs-frontier-static-v1", "Unrecognized snapshot format");
+
+  const retail = signedClientForBuild(manifest.source.client.build);
+  const streamed = Boolean(retail);
+  const required = new Set(REQUIRED_FILES);
+  if (streamed) {
+    for (const field of ["codename", "version", "sync", "machoVersion", "birthday", "region", "branch"]) {
+      assert(manifest.source.client[field] === retail[field], `Cycle 8 client mismatch: ${field}`);
+    }
+    assert(manifest.source.index.sha256 === retail.sha256["resfileindex.txt"] &&
+      manifest.source.mapObjectsDb === null &&
+      manifest.source.universe?.schema === retail.universeSchema &&
+      manifest.source.universe?.source === "evejs-local-sandbox-v1", "Wrong Cycle 8 universe source");
+    required.delete("creationHardpointTypes.jsonl");
+    required.add("universeDeltas.jsonl");
+    for (const table of Object.keys(cycle8Tables)) required.add(`${table}.jsonl`);
+  } else {
+    assert(!manifest.source.universe, "Unsupported streamed universe build");
+  }
+  for (const fileName of new Set([...required, ...Object.keys(manifest.outputs)])) {
+    assert(/^[a-zA-Z0-9_]+\.jsonl$/.test(fileName), "Unexpected snapshot file name");
+    const metadata = manifest.outputs[fileName];
+    assert(metadata, `Manifest is missing required output: ${fileName}`);
+    const filePath = path.join(snapshot, fileName);
+    assert(fs.existsSync(filePath), `Snapshot file is missing: ${fileName}`);
+    assert(fs.statSync(filePath).size === metadata.bytes, `Byte size mismatch: ${fileName}`);
+    assert(sha256File(filePath) === metadata.sha256, `SHA-256 mismatch: ${fileName}`);
+  }
+
+  const observedCounts = new Map();
+  async function load(fileName, onRecord) {
+    const result = await readJsonl(snapshot, fileName, onRecord);
+    observedCounts.set(fileName, result.count);
+    return result;
+  }
+
+  const categoryIDs = (await load("categories.jsonl")).keys;
+  const groupCategory = new Map();
+  const groups = await load("groups.jsonl", (row) => {
+    groupCategory.set(Number(row._key), Number(row.categoryID));
+  });
+  for (const [groupID, categoryID] of groupCategory) {
+    assert(categoryIDs.has(String(categoryID)), `Group ${groupID} references category ${categoryID}`);
+  }
+
+  const types = await load("types.jsonl", (row) => {
+    assert(groupCategory.has(Number(row.groupID)), `Type ${row._key} references group ${row.groupID}`);
+    assert(row.name && typeof row.name.en === "string", `Type ${row._key} has no English name`);
+  });
+  const typeIDs = types.keys;
+
+  if (streamed) await validateCycle8(load, typeIDs);
+  else await validateLegacyCreation(load, typeIDs);
 
   const frontierDungeonIDs = new Set();
   await load("frontierDungeonTemplates.jsonl", (row) => {
@@ -269,8 +295,9 @@ async function validateSnapshot(snapshot) {
     landscapeEcosystemIDs.add(ecosystemID);
     assert(Number(row.ecosystemID) === ecosystemID, `Landscape ecosystem ${ecosystemID} has mismatched ecosystemID`);
     assert(
-      landscapeDungeonIDs.has(Number(row.entryDungeonID)),
-      `Landscape ecosystem ${ecosystemID} has unknown entry dungeon ${row.entryDungeonID}`,
+      streamed ? typeIDs.has(String(row.entryPattern?.beaconTypeID))
+        : landscapeDungeonIDs.has(Number(row.entryDungeonID)),
+      `Landscape ecosystem ${ecosystemID} has an unknown entry beacon or dungeon`,
     );
     for (const fieldName of ["naturalWorldPatterns", "brokenWorldPatterns"]) {
       assert(Array.isArray(row[fieldName]), `Landscape ecosystem ${ecosystemID} has no ${fieldName}`);
@@ -306,6 +333,15 @@ async function validateSnapshot(snapshot) {
     systemStarIDs.set(Number(row._key), Number(row.starID));
   });
 
+  if (streamed) {
+    const states = (await load("systemState.jsonl")).keys;
+    const pages = await load("universeDeltas.jsonl", (row) => {
+      assert(states.has(String(row._key)) && systemIDs.has(row._key) &&
+        row.schema === retail.universeSchema && row.version === `1.0.2-local.${retail.build}` &&
+        Buffer.from(row.payload, "base64").length > 64, `Invalid universe page ${row._key}`);
+    });
+    assert(pages.count === systemIDs.size && pages.count === 2, "Incomplete local universe");
+  }
   const landscapeSiteIDs = new Set();
   const landscapeSites = await load("landscapeSites.jsonl", (row) => {
     const siteID = Number(row._key);

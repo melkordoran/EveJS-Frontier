@@ -9,6 +9,7 @@
  *   Payload = [0x7E magic] [4-byte LE mapcount=0] [marshaled data]
  */
 
+const { isCycle8Build } = require("../../../common/frontierBuilds");
 const path = require("path");
 const { lookupIndex, lookupString, STRING_TABLE_ERROR } = require(
   path.join(__dirname, "../../../common/marshalStringTable"),
@@ -114,9 +115,23 @@ const DBTYPE = {
  *   { type: 'substruct', value: ... }        → PySubStruct
  *   { type: 'substream', value: ... }        → PySubStream
  */
+// The 3849587 Python importer resolves class tokens by module path. The
+// historical util.* __guid__ values no longer describe importable modules.
+const CYCLE8_TOKENS = new Map([
+  ["util.KeyVal", "utillib.KeyVal"],
+  ["util.Row", "carbon.common.script.sys.row.Row"],
+  ["util.Rowset", "eve.common.script.sys.rowset.Rowset"],
+  ["util.IndexRowset", "eve.common.script.sys.rowset.IndexRowset"],
+  ["util.FilterRowset", "eve.common.script.sys.rowset.FilterRowset"],
+  ["dbutil.CRowset", "carbon.common.script.sys.crowset.CRowset"],
+  ["dbutil.CIndexedRowset", "carbon.common.script.sys.crowset.CIndexedRowset"],
+  ["dbutil.CFilterRowset", "carbon.common.script.sys.crowset.CFilterRowset"],
+]);
+
 function marshalEncode(value, options = {}) {
   const chunks = [];
   const context = {
+    clientBuild: Number(options.clientBuild ?? process.env.EVEJS_CLIENT_BUILD),
     frontierText:
       String(options.compatibilityProfile || "").trim().toLowerCase() ===
       "frontier",
@@ -337,7 +352,9 @@ function encodeValue(value, chunks, context = {}) {
           context.frontierText && value.value === "__builtin__.set"
             ? "builtins.set"
             : value.value;
-        const tokenBuf = Buffer.from(tokenValue, "utf8");
+        const name = context.frontierText && isCycle8Build(context.clientBuild)
+          ? CYCLE8_TOKENS.get(tokenValue) ?? tokenValue : tokenValue;
+        const tokenBuf = Buffer.from(name, "utf8");
         chunks.push(Buffer.from([Op.PyToken]));
         putSizeEx(tokenBuf.length, chunks);
         chunks.push(tokenBuf);

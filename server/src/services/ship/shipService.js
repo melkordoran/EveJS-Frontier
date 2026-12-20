@@ -32,7 +32,9 @@ const {
   getCharacterSkillPointTotal,
 } = require(path.join(__dirname, "../skills/skillState"));
 const {
+  buildFrontierActivationSeedOverrides,
   normalizeActivationStateForProfile,
+  usesTimestampedInfoAttributes,
 } = require(path.join(__dirname, "../dogma/dogmaInfoCompatibility"));
 const {
   undockSession,
@@ -47,6 +49,7 @@ const {
   listFittedItems,
   getFittedModuleItems,
   getTurretLikeModuleItems,
+  applyModifierGroups,
   buildModuleStatusSnapshot,
   buildChargeSublocationData,
   SLOT_FAMILY_FLAGS,
@@ -68,6 +71,16 @@ const {
 const {
   refreshShipFittingSnapshot,
 } = require(path.join(__dirname, "../../_secondary/fitting/fittingRuntime"));
+const {
+  getShipFuelCharge,
+} = require(path.join(__dirname, "../frontier/fuelTankRuntime"));
+const { applyAssemblyResources } = require("../frontier/assemblyRuntime");
+const {
+  getCreationTemplate,
+} = require(path.join(__dirname, "../frontier/creationStaticData"));
+const {
+  getCreationDogmaContext,
+} = require(path.join(__dirname, "../frontier/creationRuntime"));
 const {
   buildList,
   unwrapMarshalValue,
@@ -123,6 +136,10 @@ const DBTYPE_I4 = 0x03;
 const DBTYPE_R8 = 0x05;
 const DBTYPE_BOOL = 0x0b;
 const DBTYPE_I8 = 0x14;
+const ATTRIBUTE_CHARGE = 18;
+const ATTRIBUTE_CAPACITOR_CAPACITY = 482;
+const ATTRIBUTE_FUEL_CAPACITY = 5633;
+const ATTRIBUTE_FUEL_CHARGE = 5635;
 const DEFAULT_FITTING_REWARD_ICON = "res:/UI/Texture/classes/Fitting/tabFittings.png";
 const EXPECTED_SCOOP_REFUSALS = new Set([
   "ITEM_NOT_MOBILE_DEPOT",
@@ -539,6 +556,95 @@ class ShipService extends BaseService {
     }
   }
 
+  _buildFrontierActivationSeedAttributes(
+    activeShip,
+    session,
+    charID,
+    shipID,
+    shipCondition,
+  ) {
+    if (!usesTimestampedInfoAttributes(session && session.compatibilityProfile)) {
+      return null;
+    }
+
+    const fittingSnapshot = refreshShipFittingSnapshot(charID, shipID, {
+      shipItem: activeShip,
+      reason: "ship.activation",
+    });
+    const attributes = fittingSnapshot
+      ? { ...fittingSnapshot.shipAttributes }
+      : {};
+
+    if (session && session._space) {
+      try {
+        const spaceRuntime = require(path.join(__dirname, "../../space/runtime"));
+        const runtimeState =
+          typeof spaceRuntime.getShipAttributeSnapshot === "function"
+            ? spaceRuntime.getShipAttributeSnapshot(session)
+            : null;
+        if (
+          runtimeState &&
+          Number(runtimeState.itemID) === Number(shipID) &&
+          runtimeState.attributes &&
+          typeof runtimeState.attributes === "object"
+        ) {
+          for (const [rawAttributeID, rawValue] of Object.entries(
+            runtimeState.attributes,
+          )) {
+            const attributeID = Number(rawAttributeID);
+            const value = Number(rawValue);
+            if (Number.isInteger(attributeID) && Number.isFinite(value)) {
+              attributes[attributeID] = value;
+            }
+          }
+        }
+      } catch (error) {
+        log.warn(
+          `[Ship] Failed to read activation runtime attributes ship=${shipID}: ${error.message}`,
+        );
+      }
+    }
+
+    let assemblyState;
+    if (getCreationTemplate(activeShip && activeShip.typeID)) {
+      const creationContext = getCreationDogmaContext(activeShip, charID);
+      if (creationContext && creationContext.success === true) {
+        assemblyState = creationContext.data.state;
+        applyModifierGroups(
+          attributes,
+          creationContext.data.shipAttributeModifierEntries,
+        );
+      } else {
+        log.warn(
+          `[Ship] Failed to derive Creation activation attributes ship=${shipID}: ` +
+          `${creationContext && creationContext.errorMsg || "UNKNOWN"}`,
+        );
+      }
+    }
+
+    const capacitorCapacity = Number(attributes[ATTRIBUTE_CAPACITOR_CAPACITY]);
+    if (
+      Number.isFinite(capacitorCapacity) &&
+      capacitorCapacity > 0 &&
+      Number.isFinite(shipCondition && shipCondition.charge)
+    ) {
+      attributes[ATTRIBUTE_CHARGE] = Number(
+        (capacitorCapacity * Number(shipCondition.charge)).toFixed(6),
+      );
+    }
+
+    const fuelCapacity = Number(attributes[ATTRIBUTE_FUEL_CAPACITY]);
+    if (assemblyState?.templateID) {
+      applyAssemblyResources(attributes, assemblyState, shipCondition?.charge);
+    } else if (Number.isFinite(fuelCapacity) && fuelCapacity > 0) {
+      attributes[ATTRIBUTE_FUEL_CHARGE] = Math.min(
+        getShipFuelCharge(activeShip),
+        fuelCapacity,
+      );
+    }
+    return attributes;
+  }
+
   _buildActivationResponse(activeShip, session) {
     const charID = resolveSessionCharacterID(session);
     const shipID =
@@ -551,6 +657,16 @@ class ShipService extends BaseService {
       item.itemID,
       this._buildPackedInstanceRow(buildModuleStatusSnapshot(item)),
     ]);
+    const activationSeedOverrides = buildFrontierActivationSeedOverrides(
+      shipID,
+      this._buildFrontierActivationSeedAttributes(
+        activeShip,
+        session,
+        charID,
+        shipID,
+        shipCondition,
+      ),
+    );
 
     return normalizeActivationStateForProfile(
       [
@@ -588,6 +704,7 @@ class ShipService extends BaseService {
         buildActivationHeatStateDict(),
       ],
       session && session.compatibilityProfile,
+      activationSeedOverrides,
     );
   }
 

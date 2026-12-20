@@ -4,6 +4,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import cycle8Tables from "./cycle8-tables.json" with { type: "json" };
+import { signedClientForBuild } from "../frontier-client/signed-clients.mjs";
 
 import {
   findLatestSnapshot,
@@ -83,6 +85,20 @@ function validateDatabase(dataDir, snapshotManifest, databaseManifest) {
   const creationModules = readTable(dataDir, "creationModules", "modules");
   const creationParts = readTable(dataDir, "creationParts", "parts");
   const creationTemplates = readTable(dataDir, "creationTemplates", "templates");
+  const streamed = Boolean(signedClientForBuild(databaseManifest.build));
+  if (streamed) {
+    if (databaseManifest.sdeMeta.universe?.source !== "evejs-local-sandbox-v1" ||
+        creationTemplates.some((t) => t.templateID !== t._key || t.typeID != null) ||
+        creationParts.some((p) => p.typeID !== p._key)) {
+      throw new Error("Incorrect Cycle 8 world or assembly keys");
+    }
+    for (const name of [...Object.keys(cycle8Tables), "universeDeltas"]) {
+      const { rows } = readTable(dataDir, name);
+      if (!rows?.length || rows.length !== snapshotManifest.outputs[`${name}.jsonl`].records) {
+        throw new Error(`Incorrect Cycle 8 table ${name}`);
+      }
+    }
+  }
   const frontierDungeonTemplates = readTable(
     dataDir,
     "frontierDungeonTemplates",
@@ -131,7 +147,7 @@ function validateDatabase(dataDir, snapshotManifest, databaseManifest) {
     celestials: expectedCelestials,
     itemTypes: snapshotManifest.outputs["types.jsonl"].records - 1,
     creationHardpointTypes:
-      snapshotManifest.outputs["creationHardpointTypes.jsonl"].records,
+      streamed ? 0 : snapshotManifest.outputs["creationHardpointTypes.jsonl"].records,
     creationModules: snapshotManifest.outputs["creationModules.jsonl"].records,
     creationParts: snapshotManifest.outputs["creationParts.jsonl"].records,
     creationTemplates: snapshotManifest.outputs["creationTemplates.jsonl"].records,

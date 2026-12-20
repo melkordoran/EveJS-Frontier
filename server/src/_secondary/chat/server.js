@@ -9,7 +9,7 @@ module.exports = {
   exec() {
     startXmppStub();
     log.debug(
-      `xmpp chat server running on tls://${getXmppConnectHost()}:${config.xmppServerPort}`,
+      `xmpp chat server running on ${getXmppConnectHost()}:${config.xmppServerPort}`,
     );
   },
 };

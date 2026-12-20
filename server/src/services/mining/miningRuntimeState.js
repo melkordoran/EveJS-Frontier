@@ -219,7 +219,9 @@ function buildTemplateEntriesForOreDefinition(definition) {
   const seenTypeIDs = new Set();
   for (const gradeVariant of ORE_GRADE_VARIANTS) {
     const oreName = `${baseOreName}${gradeVariant.suffix}`;
-    const lookup = resolveItemByName(oreName);
+    // A missing grade is normal across client builds. This automated lookup
+    // never consumes fuzzy suggestions, which otherwise score every type.
+    const lookup = resolveItemByName(oreName, { suggest: false });
     if (!lookup.success || !lookup.match) {
       continue;
     }
@@ -331,7 +333,7 @@ function resolveDirectYieldType(entity) {
 
     const phasedMatch = /^phased\s+(.+)$/i.exec(String(typeRecord.name || "").trim());
     if (phasedMatch) {
-      const lookup = resolveItemByName(phasedMatch[1]);
+      const lookup = resolveItemByName(phasedMatch[1], { suggest: false });
       if (lookup.success && lookup.match) {
         const classification = classifyMiningMaterialType(lookup.match);
         if (classification) {

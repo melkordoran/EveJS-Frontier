@@ -28,6 +28,7 @@ const {
   getCachableObjectResponse,
 } = require("../src/services/cache/objectCacheRuntime");
 const {
+  buildFrontierActivationSeedOverrides,
   normalizeActivationStateForProfile,
   normalizeInfoAttributesForProfile,
   normalizePackedInstanceRowForProfile,
@@ -511,11 +512,12 @@ test("Frontier Creation ship info exposes derived capacitor and fuel capacity", 
   assert.equal(attributes[5633], 2250);
 });
 
-test("Frontier Creation refreshes derived attributes after Godma hydration", () => {
+test("Frontier modular Reiver refreshes resources for a docked session", () => {
   const service = new DogmaService();
   const notifications = [];
   const session = {
-    _space: {},
+    // Docked sessions intentionally have no live `_space` state.
+    _space: null,
     sendNotification(name, idType, payload) {
       notifications.push({ name, idType, payload });
     },
@@ -525,23 +527,24 @@ test("Frontier Creation refreshes derived attributes after Godma hydration", () 
     session,
     140000005,
     9988400001895,
-    { 18: 200, 482: 200, 5633: 2250 },
+    { 18: 400, 482: 400, 5633: 1000, 5635: 0 },
     {
       shipAttributeModifierEntries: [
         { modifiedAttributeID: 482 },
         { modifiedAttributeID: 5633 },
       ],
     },
-  ), 3);
-  assert.equal(service._flushPostGetAllInfoCreationAttributeRefresh(session), 3);
+  ), 4);
+  assert.equal(service._flushPostGetAllInfoCreationAttributeRefresh(session), 4);
   assert.equal(notifications.length, 1);
   assert.equal(notifications[0].name, "OnModuleAttributeChanges");
   assert.equal(notifications[0].idType, "clientID");
   const changes = notifications[0].payload[0].items;
-  assert.deepEqual(changes.map((change) => change[3]), [18, 482, 5633]);
-  assert.equal(changes[0][5], 200);
-  assert.deepEqual(changes[1][5], { type: "real", value: 200 });
-  assert.equal(changes[2][5], 2250);
+  assert.deepEqual(changes.map((change) => change[3]), [18, 482, 5633, 5635]);
+  assert.equal(changes[0][5], 400);
+  assert.deepEqual(changes[1][5], { type: "real", value: 400 });
+  assert.equal(changes[2][5], 1000);
+  assert.equal(changes[3][5], 0);
 });
 
 test("Frontier creation diagnostics preserve the client field contract", () => {
@@ -2346,6 +2349,52 @@ test("Frontier ship activation state omits the newer heat-state element", () => 
     normalizeActivationStateForProfile(activationState, "tranquility"),
     activationState,
   );
+});
+
+test("Frontier activation cache seeds absolute capacitor and fuel values", () => {
+  const shipID = 9988400000487;
+  const activationState = [
+    {
+      type: "dict",
+      entries: [[
+        shipID,
+        {
+          type: "packedrow",
+          fields: {
+            instanceID: shipID,
+            damage: 0,
+            charge: 0.25,
+            armorDamage: 0,
+            shieldCharge: 1,
+          },
+        },
+      ]],
+    },
+    { type: "dict", entries: [] },
+    { type: "dict", entries: [] },
+    { type: "dict", entries: [] },
+  ];
+  const activationSeedOverrides = buildFrontierActivationSeedOverrides(
+    shipID,
+    { 18: 400, 5635: 750 },
+  );
+  const frontierState = normalizeActivationStateForProfile(
+    activationState,
+    "frontier",
+    activationSeedOverrides,
+  );
+  const frontierShipAttributes = new Map(frontierState[0].entries[0][1].entries);
+  assert.equal(frontierShipAttributes.get(18), 400);
+  assert.equal(frontierShipAttributes.get(5635), 750);
+
+  const tranquilityState = normalizeActivationStateForProfile(
+    activationState,
+    "tranquility",
+    activationSeedOverrides,
+  );
+  assert.equal(tranquilityState, activationState);
+  assert.equal(tranquilityState[0].entries[0][1].type, "packedrow");
+  assert.equal(tranquilityState[0].entries[0][1].fields.charge, 0.25);
 });
 
 test("Frontier instance cache uses dogma attribute dictionaries", () => {

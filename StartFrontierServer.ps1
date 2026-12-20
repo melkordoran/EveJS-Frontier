@@ -24,6 +24,12 @@ param(
     [string]$ProjectVersion = 'V20.04@ccp',
 
     [switch]$ResetRuntime,
+    [switch]$RefreshSandboxData,
+    [switch]$LocalDevGateway,
+    [switch]$LocalGhostProtocol,
+    [switch]$CastingSandbox,
+    [switch]$ObservedUniverse,
+    [switch]$SurveyMap,
     [switch]$Quiet,
     [switch]$Background,
     [switch]$InitializeOnly,
@@ -33,6 +39,50 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+Import-Module (Join-Path $PSScriptRoot 'tools\frontier-client\FrontierWindows.Common.psm1') -Force
+$cycle8 = Test-FrontierSignedBuild -Build $Build
+if ($RefreshSandboxData -and (-not $cycle8 -or $ResetRuntime -or $Status)) {
+    throw '-RefreshSandboxData requires a verified Cycle 8 build and cannot be combined with -ResetRuntime or -Status.'
+}
+if ($LocalDevGateway -and -not $cycle8) {
+    throw '-LocalDevGateway is only available for the isolated Cycle 8 sandbox.'
+}
+if ($LocalGhostProtocol -and (-not $LocalDevGateway -or $Build -ne '3869583' -or $InitializeOnly)) {
+    throw '-LocalGhostProtocol requires -Build 3869583 -LocalDevGateway and cannot be combined with -InitializeOnly.'
+}
+if ($LocalGhostProtocol) {
+    Write-Host '[evejs-frontier] Local GHOST PROTOCOL settings requested. Terms and program permissions require your input in the staged client.'
+}
+if ($CastingSandbox) {
+    if ($Build -ne '3869583' -or -not $LocalDevGateway) {
+        throw '-CastingSandbox requires -Build 3869583 -LocalDevGateway.'
+    }
+    $SurveyMap = $true
+}
+$MapSave = if ($CastingSandbox) { 'casting-sandbox' } else { 'survey-map' }
+if ($SurveyMap) {
+    if ($RefreshSandboxData) { throw '-SurveyMap cannot be combined with a static sandbox refresh.' }
+    $ObservedUniverse = $true
+}
+if ($ObservedUniverse -and (-not $LocalDevGateway -or $InitializeOnly -or $ResetRuntime)) {
+    throw '-ObservedUniverse requires -LocalDevGateway and cannot be combined with initialization or reset.'
+}
+$SurveyFingerprint = ''
+$SurveyMapVersion = ''
+if ($cycle8) {
+    $buildProfile = Get-Content -Raw -LiteralPath (
+        Join-Path $PSScriptRoot "tools\frontier-client\windows-retail.$Build.json"
+    ) | ConvertFrom-Json
+    if (-not $PSBoundParameters.ContainsKey('Codename')) { $Codename = $buildProfile.codename }
+    if ($buildProfile.build -ne [int]$Build -or $buildProfile.format -ne 'evejs-frontier-signed-windows-v1' -or
+        $ClientVersion -ne $buildProfile.version -or $MachoVersion -ne $buildProfile.machoVersion -or
+        $Birthday -ne [string]$buildProfile.birthday -or $Codename -ne $buildProfile.codename -or
+        $Region -ne $buildProfile.region -or $ProjectVersion -ne "V$ClientVersion@$Region") {
+        throw 'Handshake options differ from the installed Cycle 8 build profile.'
+    }
+    Write-Host '[evejs-frontier] Experimental Cycle 8 server with the local sandbox universe.'
+}
 
 if ($env:OS -ne 'Windows_NT') {
     throw 'StartFrontierServer.ps1 supports Windows only.'
@@ -347,6 +397,110 @@ function Assert-GeneratedInputs {
     if (-not (Test-Path -LiteralPath $StaticRoot -PathType Container)) {
         throw "Frontier static snapshot is missing: $StaticRoot"
     }
+    if ($cycle8) {
+        foreach ($root in @($GeneratedRoot, $RuntimeRoot)) {
+            if (-not (Test-Path -LiteralPath $root)) { continue }
+            $isRuntime = $root -eq $RuntimeRoot
+            $manifestFile = if ($isRuntime) { 'generated-manifest.json' } else { 'manifest.json' }
+            $dataRoot = if ($isRuntime) { $RuntimeData } else { $GeneratedData }
+            $info = Get-Content -LiteralPath (Join-Path $root $manifestFile) -Raw | ConvertFrom-Json
+            if ($info.build -ne [int]$Build -or $info.profile -ne 'frontier' -or
+                $info.sdeMeta.universe.source -ne 'evejs-local-sandbox-v1' -or
+                $info.sdeMeta.universe.schema -ne 15 -or
+                -not (Test-Path -LiteralPath (Join-Path $dataRoot 'universeDeltas\data.json') -PathType Leaf)) {
+                throw "Missing or mismatched Cycle 8 sandbox data at $root"
+            }
+        }
+    }
+}
+
+function Update-SandboxData {
+    # This is a same-build static data update only. Do not include generated
+    # account/character tables, images, databases or anything outside this list.
+    [void](Assert-RecognizedRuntime)
+    Assert-RuntimeInactiveForReset
+    $tables = [ordered]@{
+        solarSystems = 'solarSystems'
+        celestials = 'celestials'
+        movementAttributes = 'attributes'
+        creationTemplates = 'templates'
+        universeDeltas = 'rows'
+    }
+    $pending = @(
+        foreach ($name in $tables.Keys) {
+            $source = Join-Path $GeneratedData "$name\data.json"
+            $target = Join-Path $RuntimeData "$name\data.json"
+            Assert-NoReparsePathChain -Path $source -Purpose 'sandbox data refresh'
+            $table = Get-Content -Raw -LiteralPath $source | ConvertFrom-Json -AsHashtable
+            if ($table.source.buildNumber -ne [int]$Build -or $table.source.profile -ne 'frontier' -or
+                $table.source.universe.schema -ne 15 -or $table.source.universe.source -ne 'evejs-local-sandbox-v1' -or
+                $table.count -lt 1 -or $table[$tables[$name]].Count -ne $table.count) {
+                throw "Unexpected generated sandbox table: $name"
+            }
+            if ($name -eq 'universeDeltas') {
+                foreach ($page in $table.rows) {
+                    if ($page.schema -ne 15 -or $page.version -ne "1.0.2-local.$Build") {
+                        throw 'Unexpected Cycle 8 map version. Regenerate the sandbox before refreshing.'
+                    }
+                }
+            }
+            $before = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash
+            $after = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
+            if ($before -ne $after) {
+                [pscustomobject]@{ Name = $name; Source = $source; Target = $target; Before = $before; After = $after }
+            }
+        }
+    )
+    if (-not $pending.Count) {
+        Write-Output '[evejs-frontier] Sandbox data is current.'
+        return
+    }
+    if ($DryRun) {
+        Write-Output "[evejs-frontier] Dry run: would back up and refresh $($pending.Name -join ', ')"
+        return
+    }
+    $backup = Join-Path $RuntimeRoot ('backups\sandbox-' + [guid]::NewGuid().ToString('N'))
+    Assert-NoReparsePathChain -Path $backup -Purpose 'sandbox data backup'
+    New-Item -ItemType Directory -Path $backup | Out-Null
+    $published = [Collections.Generic.Stack[object]]::new()
+    try {
+        foreach ($row in $pending) {
+            [IO.File]::Copy($row.Target, (Join-Path $backup "$($row.Name).json"))
+            [IO.File]::Copy($row.Source, (Join-Path $backup "$($row.Name).new"))
+            if ((Get-FileHash -LiteralPath (Join-Path $backup "$($row.Name).json")).Hash -ne $row.Before -or
+                (Get-FileHash -LiteralPath (Join-Path $backup "$($row.Name).new")).Hash -ne $row.After) {
+                throw "Failed preflight for $($row.Name)"
+            }
+        }
+        Write-JsonAtomic -Path (Join-Path $backup 'changes.json') -Value $pending
+        [void](Assert-RecognizedRuntime)
+        Assert-RuntimeInactiveForReset
+        foreach ($row in $pending) {
+            if ((Get-FileHash -LiteralPath $row.Target).Hash -ne $row.Before) {
+                throw "Sandbox data changed during refresh: $($row.Name)"
+            }
+            [IO.File]::Move((Join-Path $backup "$($row.Name).new"), $row.Target, $true)
+            $published.Push($row)
+            if ((Get-FileHash -LiteralPath $row.Target).Hash -ne $row.After) {
+                throw "Sandbox refresh failed for $($row.Name)"
+            }
+        }
+    } catch {
+        $failed = @(
+            while ($published.Count) {
+                $row = $published.Pop()
+                try {
+                    $restore = Join-Path $backup "$($row.Name).restore"
+                    [IO.File]::Copy((Join-Path $backup "$($row.Name).json"), $restore)
+                    [IO.File]::Move($restore, $row.Target, $true)
+                    if ((Get-FileHash -LiteralPath $row.Target).Hash -ne $row.Before) { $row.Name }
+                } catch { $row.Name }
+            }
+        )
+        if ($failed.Count) { throw "Restore failed for $($failed -join ', '). Backup: $backup" }
+        throw
+    }
+    Write-Output "[evejs-frontier] Refreshed $($pending.Name -join ', '). Backup: $backup"
 }
 
 function Initialize-Runtime {
@@ -423,6 +577,10 @@ function Reset-OwnedRuntime {
     }
     [void](Assert-RecognizedRuntime)
     Assert-RuntimeInactiveForReset
+    if ((Test-Path -LiteralPath (Join-Path $RuntimeRoot 'survey-map')) -or
+        (Test-Path -LiteralPath (Join-Path $RuntimeRoot 'casting-sandbox'))) {
+        throw 'This runtime contains a separate survey save. Preserve both saves before replacing this runtime.'
+    }
 
     # Repeat every ownership, process, listener, and reparse guard immediately
     # before the recursive delete so a checked path cannot be silently swapped.
@@ -451,8 +609,14 @@ function Assert-ServerDependencies {
     }
 }
 
-function Get-RequiredFrontierListeners {
+function Get-RequiredFrontierPorts {
     $requiredPorts = @(26000, 26101, 26102, 26103, 5222, 26401)
+    if ($LocalDevGateway) { $requiredPorts += 26104 }
+    return $requiredPorts
+}
+
+function Get-RequiredFrontierListeners {
+    $requiredPorts = @(Get-RequiredFrontierPorts)
     if (Get-Command Get-NetTCPConnection -ErrorAction SilentlyContinue) {
         return @(
             Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue |
@@ -538,14 +702,54 @@ function Assert-ListenerPortsAvailable {
     }
 }
 
+function Wait-FrontierServerReady {
+    param([Parameter(Mandatory)] [Diagnostics.Process]$Child)
+    $ports = @(Get-RequiredFrontierPorts)
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $Child.Refresh()
+        if ($Child.HasExited) {
+            throw "Server exited with code $($Child.ExitCode) before all listeners opened. See $stderrLog"
+        }
+        $listeners = @(Get-NetTCPConnection -State Listen -OwningProcess $Child.Id -ErrorAction SilentlyContinue)
+        if (@($listeners | Where-Object LocalAddress -ne '127.0.0.1').Count) {
+            throw 'Refusing a server with a non-loopback listener.'
+        }
+        $owned = @($listeners | ForEach-Object { [int]$_.LocalPort })
+        $missing = @($ports | Where-Object { $_ -notin $owned })
+        if (-not $missing.Count) { return }
+        Start-Sleep -Milliseconds 500
+    } while ($watch.Elapsed.TotalSeconds -lt 120)
+    throw "Server did not open required loopback ports $($missing -join ', '). See $stderrLog"
+}
+
+function Get-SurveyMapVersion {
+    param([switch]$Prepare)
+    $mapTool = Join-Path $RepoRoot 'tools\frontier-static\prepare-survey-map.mjs'
+    $arguments = @($mapTool, '--build', $Build, '--version')
+    if ($Prepare) { $arguments += '--prepare' }
+    if ($CastingSandbox) { $arguments += '--casting-sandbox' }
+    $version = & (Get-NodePath) @arguments
+    if ($LASTEXITCODE -ne 0 -or $version -isnot [string] -or
+        $version -cnotmatch "^1\.0\.2-local\.$Build\.survey\.s[a-f0-9]{16}$") {
+        throw 'The local survey map failed validation. The server was not started.'
+    }
+    return $version
+}
+
 function Get-ServerEnvironment {
     $logLevel = if ($Quiet) { '1' } else { '2' }
-    return [ordered]@{
-        EVEJS_GAMESTORE_DATA_DIR = $RuntimeData
+    $child = [ordered]@{
+        EVEJS_GAMESTORE_DATA_DIR = $(if ($SurveyMap) { Join-Path $RuntimeRoot "$MapSave\data" } else { $RuntimeData })
         EVEJS_STATIC_JSONL_ROOT = $StaticRoot
         EVEJS_CLIENT_COMPATIBILITY_PROFILE = 'frontier'
         EVEJS_CLIENT_VERSION = $ClientVersion
         EVEJS_CLIENT_BUILD = $Build
+        EVEJS_FRONTIER_LOCAL_DEV_GATEWAY = $(if ($LocalDevGateway) { '1' } else { '0' })
+        EVEJS_FRONTIER_LOCAL_GHOST_PROTOCOL = $(if ($LocalGhostProtocol) { '1' } else { '0' })
+        EVEJS_FRONTIER_CASTING_SANDBOX = $(if ($CastingSandbox) { '1' } else { '0' })
+        EVEJS_FRONTIER_SURVEY_SHA256 = $SurveyFingerprint
+        EVEJS_FRONTIER_SURVEY_MAP_VERSION = $SurveyMapVersion
         EVEJS_EVE_BIRTHDAY = $Birthday
         EVEJS_MACHO_VERSION = [string]$MachoVersion
         EVEJS_PROJECT_CODENAME = $Codename
@@ -574,6 +778,8 @@ function Get-ServerEnvironment {
         EVEJS_SKIP_NPC_STARTUP = '1'
         EVEJS_LOG_LEVEL = $logLevel
     }
+    if ($SurveyMap) { $child['EVEJS_NEW_EDEN_SYSTEM_LOADING'] = '4' }
+    return $child
 }
 
 function Invoke-WithChildEnvironment {
@@ -612,6 +818,18 @@ function Show-FrontierStatus {
     switch ($processState.State) {
         'running' {
             Write-Output "[evejs-frontier] Background process: running pid=$($processState.Marker.pid)"
+            if ($processState.Marker.PSObject.Properties['castingSandbox']?.Value) {
+                Write-Output '[evejs-frontier] Separate casting sandbox active.'
+            }
+            if ($processState.Marker.PSObject.Properties['localGhostProtocol']?.Value) {
+                Write-Output '[evejs-frontier] Local GHOST PROTOCOL settings enabled.'
+            }
+            if ($processState.Marker.PSObject.Properties['surveyMapVersion']?.Value) {
+                Write-Output "[evejs-frontier] Generated survey map active: $($processState.Marker.surveyMapVersion)"
+            }
+            elseif ($processState.Marker.PSObject.Properties['surveyFingerprint']?.Value) {
+                Write-Output '[evejs-frontier] Survey is read-only. The two original sandbox systems are playable.'
+            }
         }
         'stale' {
             Write-Output "[evejs-frontier] Background process: stale marker pid=$($processState.Marker.pid)"
@@ -630,10 +848,21 @@ if ($Status) {
 }
 
 Assert-GeneratedInputs
+if ($ObservedUniverse) {
+    $validator = Join-Path $RepoRoot 'tools\frontier-static\validate-frontier-survey.mjs'
+    $SurveyFingerprint = & (Get-NodePath) $validator --build $Build --fingerprint
+    if ($LASTEXITCODE -ne 0 -or $SurveyFingerprint -isnot [string] -or $SurveyFingerprint -cnotmatch '^[a-f0-9]{64}$') {
+        throw 'The observed universe failed validation. The server was not started.'
+    }
+    Write-Host "[evejs-frontier] Stillness survey $SurveyFingerprint"
+    Write-Host '[evejs-frontier] Local survey browser http://127.0.0.1:26102/frontier/survey/'
+}
+if ($RefreshSandboxData) { Update-SandboxData }
 
 if ($DryRun) {
     if (Test-Path -LiteralPath $RuntimeRoot) {
         [void](Assert-RecognizedRuntime)
+        if ($SurveyMap) { Write-Output "[evejs-frontier] Dry run: validated $(Get-SurveyMapVersion) for $MapSave" }
         if ($ResetRuntime) {
             Assert-RuntimeInactiveForReset
             Write-Output "[evejs-frontier] Dry run: would reset $RuntimeRoot"
@@ -675,6 +904,10 @@ if ($ownedProcessState.State -eq 'stale') {
 $NodePath = Get-NodePath
 Assert-ServerDependencies
 Assert-ListenerPortsAvailable
+if ($SurveyMap) {
+    $SurveyMapVersion = Get-SurveyMapVersion -Prepare
+    Write-Host "[evejs-frontier] Generated local map $SurveyMapVersion. Separate save under $RuntimeRoot\$MapSave."
+}
 $ServerEnvironment = Get-ServerEnvironment
 
 Write-Host "[evejs-frontier] Runtime: $RuntimeRoot"
@@ -682,6 +915,10 @@ Write-Host '[evejs-frontier] Game TCP: 127.0.0.1:26000'
 Write-Host '[evejs-frontier] Image HTTP: 127.0.0.1:26101'
 Write-Host '[evejs-frontier] HTTP/bridge: 127.0.0.1:26102'
 Write-Host '[evejs-frontier] Secure public gateway: 127.0.0.1:26103'
+if ($LocalDevGateway) {
+    Write-Host '[evejs-frontier] Development gateway (cleartext HTTP/2, loopback only): 127.0.0.1:26104'
+    Write-Host '[evejs-frontier] XMPP accepts local XML with a one-use game ticket alongside TLS.'
+}
 Write-Host '[evejs-frontier] XMPP: 127.0.0.1:5222'
 Write-Host '[evejs-frontier] Monitor: 127.0.0.1:26401'
 Write-Host (
@@ -705,7 +942,8 @@ if ($Background) {
                 -RedirectStandardError $stderrLog `
                 -PassThru
         }
-        Start-Sleep -Milliseconds 750
+        if ($cycle8) { Wait-FrontierServerReady -Child $process }
+        else { Start-Sleep -Milliseconds 750 }
         $process.Refresh()
         if ($process.HasExited) {
             throw (
@@ -722,6 +960,11 @@ if ($Background) {
             processStartTimeUtcTicks = $process.StartTime.ToUniversalTime().Ticks
             nodePath = $NodePath
             serverEntry = $ServerEntry
+            localChatTickets = [bool]$LocalDevGateway
+            localGhostProtocol = [bool]$LocalGhostProtocol
+            castingSandbox = [bool]$CastingSandbox
+            surveyFingerprint = $SurveyFingerprint
+            surveyMapVersion = $SurveyMapVersion
             startedAtUtc = [DateTime]::UtcNow.ToString('o')
             stdoutLog = $stdoutLog
             stderrLog = $stderrLog

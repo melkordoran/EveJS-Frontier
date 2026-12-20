@@ -31,6 +31,13 @@ and character-selection history.
 > and `StartServer.bat` target EVE Online build `3396210` and its `tq` layout.
 > Never use their `blue.dll` recipe against a Frontier installation.
 
+### Frontier Windows Cycle 8 sandbox (build 3869583)
+
+See the [Cycle 8 guide](doc/FRONTIER_CYCLE8_CASTING.md) for the signed Windows
+stage, local chat, survey map, onboard casting and optional GHOST PROTOCOL
+connection. This experimental profile uses separate saves. The repository
+does not include a client, a survey capture or a populated game database.
+
 ### Frontier Windows quickstart (build 3474408 candidate)
 
 The Windows workflow is native: the server and staged client run on the same

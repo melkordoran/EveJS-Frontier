@@ -71,6 +71,11 @@ function loadRegistry() {
   const registry = createRegistry();
   for (const solarSystem of worldData.getSolarSystems()) {
     addEntry(registry, solarSystem);
+    if (solarSystem.surveyName) {
+      const name = normalizeSolarSystemName(solarSystem.surveyName);
+      if (!registry.byName.has(name)) registry.byName.set(name, []);
+      registry.byName.get(name).push(registry.bySolarSystemID.get(solarSystem.solarSystemID));
+    }
   }
 
   cachedRegistry = registry;

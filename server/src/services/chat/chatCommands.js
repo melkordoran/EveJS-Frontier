@@ -11,6 +11,7 @@ const {
   syncShipFittingStateForSession,
 } = require("../character/characterState");
 const sessionRegistry = require("./sessionRegistry");
+const { localCycle8Enabled } = require("../frontier/localCycle8");
 const { isLocalChatRoomName } = require("./channelRules");
 const {
   getAllItems,
@@ -468,6 +469,8 @@ const AVAILABLE_SLASH_COMMANDS = [
   "evermarks",
   "corpevermarks",
   "where",
+  ...(localCycle8Enabled() ? ["cast"] : []),
+  ...(process.env.EVEJS_FRONTIER_SURVEY_SHA256 ? ["survey"] : []),
   "who",
   ...CAPITAL_NPC_CHAT_COMMANDS,
   ...WORMHOLE_CHAT_COMMANDS,
@@ -577,6 +580,8 @@ const COMMANDS_HELP_TEXT = [
   "/gmships",
   "/gmskills",
   "/where",
+  ...(localCycle8Enabled() ? [".cast help"] : []),
+  ...(process.env.EVEJS_FRONTIER_SURVEY_SHA256 ? [".survey [SYSTEM | route FROM TO | item ID]"] : []),
   "/who",
   "/concord [amount] [profile|pool]",
   "/cwatch [status|clear|safety <full|partial|none>|weapon <off|seconds>|pvp <off|seconds>|npc <off|seconds>|criminal <off|seconds>|suspect <off|seconds>|disapproval <off|seconds>]",
@@ -3563,7 +3568,9 @@ function resolveTransportLocationToken(session, targetDescriptor, token) {
       : null;
   }
 
-  const numericID = normalizePositiveInteger(normalizedToken);
+  const surveyMatch = process.env.EVEJS_FRONTIER_SURVEY_MAP_VERSION &&
+    require("../frontier/surveyStore").getObservedUniverse()?.find(normalizedToken);
+  const numericID = surveyMatch?.id || normalizePositiveInteger(normalizedToken);
   if (!numericID) {
     return null;
   }
@@ -9258,6 +9265,11 @@ function handleSolarTeleport(session, argumentText, chatHub, options) {
 
   const lookup = resolveSolarSystemByName(argumentText);
   if (!lookup.success) {
+    if (process.env.EVEJS_FRONTIER_SURVEY_SHA256 && !process.env.EVEJS_FRONTIER_SURVEY_MAP_VERSION &&
+        require("../frontier/surveyStore").getObservedUniverse()?.find(argumentText)) {
+      return handledResult(chatHub, session, options,
+        "Survey only. Start the local server with -SurveyMap to visit this system.");
+    }
     const message =
       lookup.errorMsg === "SOLAR_SYSTEM_NOT_FOUND"
         ? `Solar system not found: ${argumentText}.${formatSuggestions(lookup.suggestions)}`
@@ -9305,7 +9317,8 @@ function handleSolarTeleport(session, argumentText, chatHub, options) {
     chatHub,
     session,
     getPostLocalMoveFeedbackOptions(options),
-    `Teleported to ${lookup.match.solarSystemName} (${lookup.match.solarSystemID})${anchorText}.`,
+    `Teleported to ${lookup.match.solarSystemName} (${lookup.match.solarSystemID})${anchorText}.` +
+      (lookup.match.surveyName ? " Generated map. Return with .solar Sandbox Dawn" : ""),
   );
 }
 
@@ -10487,6 +10500,17 @@ function executeChatCommand(session, rawMessage, chatHub, options = {}) {
     command === "yellow"
   ) {
     return handleChatColorCommand(session, command, chatHub, options);
+  }
+
+  if (command === "cast" && localCycle8Enabled() && session?.socket?.remoteAddress === "127.0.0.1") {
+    const { castCommand } = require("../frontier/castCommands");
+    return handledResult(chatHub, session, options, castCommand(session, argumentText));
+  }
+
+  if (command === "survey" && process.env.EVEJS_FRONTIER_SURVEY_SHA256 &&
+      session?.socket?.remoteAddress === "127.0.0.1") {
+    const { describeSurvey } = require("../frontier/surveyCommands");
+    return handledResult(chatHub, session, options, describeSurvey(argumentText));
   }
 
   if (command === "where") {

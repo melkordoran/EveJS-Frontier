@@ -1,5 +1,7 @@
 "use strict";
 
+const { isCycle8Build } = require("../src/common/frontierBuilds");
+
 const assert = require("node:assert/strict");
 const test = require("node:test");
 
@@ -134,7 +136,7 @@ test("Frontier Smart Assembly catalog includes published and hidden end types on
 
   assert.equal(definitions.length >= 39, true);
   assert.equal(byID.get(77917).name, "Heavy Storage");
-  assert.equal(byID.get(77917).published, true);
+  assert.equal(byID.get(77917).published, !isCycle8Build(require("../src/config").clientBuild));
   assert.equal(byID.get(92404).name, "Heavy Turret");
   assert.equal(byID.get(92404).published, false);
   assert.equal(byID.has(91715), false, "construction site is not an end assembly");

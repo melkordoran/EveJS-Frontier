@@ -1,5 +1,7 @@
 "use strict";
 
+const { isCycle8Build } = require("../../../common/frontierBuilds");
+
 const {
   buildDbRowset,
 } = require("../../../services/_shared/serviceHelpers");
@@ -156,6 +158,7 @@ function normalizeCrDataDictionaryForProfile(
   crData,
   entity,
   compatibilityProfile,
+  clientBuild,
 ) {
   if (
     !isFrontierStatePayloadProfile(compatibilityProfile) ||
@@ -171,6 +174,17 @@ function normalizeCrDataDictionaryForProfile(
     ...BASE_CR_DATA_KEYS,
     ...(KIND_CR_DATA_KEYS[kind] || []),
   ]);
+  if (isCycle8Build(clientBuild)) {
+    if (kind === "ship") {
+      allowedKeys.delete("shipStance");
+      allowedKeys.delete("compression_facility_typelists");
+      if (Number(entity.groupID) === 5128) allowedKeys.add("composition");
+    }
+    if (kind === "station") {
+      // Station types now fall back to CRBaseObject.
+      for (const key of KIND_CR_DATA_KEYS.station) allowedKeys.delete(key);
+    }
+  }
   const assemblyStatusEntry = crData.entries.find((entry) => (
     Array.isArray(entry) && entry[0] === "assembly_status"
   ));

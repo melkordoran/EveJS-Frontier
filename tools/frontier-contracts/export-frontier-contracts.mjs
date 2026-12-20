@@ -216,7 +216,9 @@ function main() {
     `${JSON.stringify({
       build: selected.build,
       codePath,
-      clientModulePrefixes: CLIENT_MODULE_PREFIXES,
+      clientModulePrefixes: selected.metadata.universeSchema
+        ? ["frontier/", "experience/", "flatbuffers/generated/eve/universe/", "publicGateway/"]
+        : CLIENT_MODULE_PREFIXES,
     }, null, 2)}\n`,
     "utf8",
   );

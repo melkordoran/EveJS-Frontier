@@ -310,7 +310,7 @@ function listShipTypeIDs() {
   return cachedShipTypeIDs;
 }
 
-function resolveItemByName(query) {
+function resolveItemByName(query, { suggest = true } = {}) {
   const normalizedQuery = normalizeItemName(query);
   if (!normalizedQuery) {
     return {
@@ -357,7 +357,7 @@ function resolveItemByName(query) {
   return {
     success: false,
     errorMsg: deduped.length > 1 ? "AMBIGUOUS_ITEM_NAME" : "ITEM_NOT_FOUND",
-    suggestions: (
+    suggestions: !suggest ? [] : (
       deduped.length > 0 ? deduped : buildFuzzySuggestions(registry, normalizedQuery)
     )
       .slice(0, 5)

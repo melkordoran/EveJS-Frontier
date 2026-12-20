@@ -7,6 +7,7 @@ const path = require("path");
 const database = require(path.join(__dirname, "../../gameStore"));
 const BaseService = require(path.join(__dirname, "../baseService"));
 const {
+  buildFrontierActivationSeedOverrides,
   normalizeActivationStateForProfile,
   normalizeInfoAttributesForProfile,
 } = require(path.join(__dirname, "./dogmaInfoCompatibility"));
@@ -237,6 +238,7 @@ const {
   getShipFuelCharge,
   loadFuelIntoShipTank,
 } = require(path.join(__dirname, "../frontier/fuelTankRuntime"));
+const { applyAssemblyResources } = require("../frontier/assemblyRuntime");
 const worldData = require(path.join(__dirname, "../../space/worldData"));
 const spaceRuntime = require(path.join(__dirname, "../../space/runtime"));
 const {
@@ -2657,7 +2659,9 @@ class DogmaService extends BaseService {
     // clamped to the derived capacity) so the fuel widgets read a live
     // numerator the same way the capacitor gauge reads attribute 18.
     const fuelCapacity = Number(attributes[ATTRIBUTE_FUEL_CAPACITY]);
-    if (Number.isFinite(fuelCapacity) && fuelCapacity > 0) {
+    if (creationDogmaContext?.state?.templateID) {
+      applyAssemblyResources(attributes, creationDogmaContext.state, shipCondition.charge);
+    } else if (Number.isFinite(fuelCapacity) && fuelCapacity > 0) {
       attributes[ATTRIBUTE_FUEL_CHARGE] = Math.min(
         getShipFuelCharge(shipData),
         fuelCapacity,
@@ -5234,6 +5238,10 @@ class DogmaService extends BaseService {
     return context.chargeByFlag.get(Number(flagID) || 0) || null;
   }
   _buildActivationState(charID, shipID, shipRecord = null, options = {}) {
+    const activationSeedOverrides = buildFrontierActivationSeedOverrides(
+      shipID,
+      options.shipAttributes,
+    );
     return normalizeActivationStateForProfile(
       [
         this._buildShipState(charID, shipID, shipRecord, options),
@@ -5244,6 +5252,7 @@ class DogmaService extends BaseService {
         buildActivationHeatStateDict(currentFileTime()),
       ],
       options.compatibilityProfile,
+      activationSeedOverrides,
     );
   }
   _getCharacterItemLocationID(session, options = {}) {
@@ -5467,7 +5476,7 @@ class DogmaService extends BaseService {
     shipAttributes = {},
     creationDogmaContext = null,
   ) {
-    if (!session || !session._space) {
+    if (!session) {
       return 0;
     }
     const numericCharID = Number(charID) || this._getCharID(session);
@@ -5477,8 +5486,9 @@ class DogmaService extends BaseService {
     )
       ? creationDogmaContext.shipAttributeModifierEntries
       : [];
-    if (numericCharID <= 0 || numericShipID <= 0 || modifierEntries.length === 0) {
-      delete session._space.pendingDogmaGetAllInfoCreationAttributeRefresh;
+    const assembly = Boolean(creationDogmaContext?.state?.templateID);
+    if (numericCharID <= 0 || numericShipID <= 0 || (!assembly && modifierEntries.length === 0)) {
+      delete session._pendingDogmaGetAllInfoCreationAttributeRefresh;
       return 0;
     }
 
@@ -5487,6 +5497,10 @@ class DogmaService extends BaseService {
         .map((entry) => Number(entry && entry.modifiedAttributeID))
         .filter((attributeID) => Number.isInteger(attributeID) && attributeID > 0),
     );
+    if (assembly) {
+      attributeIDs.add(ATTRIBUTE_CAPACITOR_CAPACITY);
+      attributeIDs.add(ATTRIBUTE_FUEL_CAPACITY);
+    }
     if (attributeIDs.has(ATTRIBUTE_CAPACITOR_CAPACITY)) {
       attributeIDs.add(ATTRIBUTE_CHARGE);
     }
@@ -5512,22 +5526,26 @@ class DogmaService extends BaseService {
         null,
       ]);
     if (changes.length === 0) {
-      delete session._space.pendingDogmaGetAllInfoCreationAttributeRefresh;
+      delete session._pendingDogmaGetAllInfoCreationAttributeRefresh;
       return 0;
     }
-    session._space.pendingDogmaGetAllInfoCreationAttributeRefresh = changes;
+    // Docked sessions intentionally have no `_space` object. Keep this
+    // post-response replay on the session itself so Creation management gets
+    // its dynamic resource numerators after a docked ship switch as well as
+    // during an undock bootstrap.
+    session._pendingDogmaGetAllInfoCreationAttributeRefresh = changes;
     return changes.length;
   }
   _flushPostGetAllInfoCreationAttributeRefresh(session) {
-    if (!session || !session._space) {
+    if (!session) {
       return 0;
     }
     const changes = Array.isArray(
-      session._space.pendingDogmaGetAllInfoCreationAttributeRefresh,
+      session._pendingDogmaGetAllInfoCreationAttributeRefresh,
     )
-      ? session._space.pendingDogmaGetAllInfoCreationAttributeRefresh
+      ? session._pendingDogmaGetAllInfoCreationAttributeRefresh
       : [];
-    delete session._space.pendingDogmaGetAllInfoCreationAttributeRefresh;
+    delete session._pendingDogmaGetAllInfoCreationAttributeRefresh;
     if (changes.length === 0) {
       return 0;
     }
@@ -9183,6 +9201,7 @@ class DogmaService extends BaseService {
     const sourceLocationID = args && args[4] != null
       ? Number(unwrapMarshalValue(args[4])) || 0
       : 0;
+    const tankID = args?.[5] == null ? null : Number(unwrapMarshalValue(args[5]));
     const charID = this._getCharID(session);
     log.info(
       `[DogmaIM] LoadFuel ship=${shipID} type=${fuelTypeID} qty=${quantity} ` +
@@ -9214,6 +9233,7 @@ class DogmaService extends BaseService {
       JSON.stringify(fuelItems, (key, value) =>
         typeof value === "bigint" ? value.toString() : value),
       sourceLocationID,
+      tankID,
     ].join("|");
     const nowMs = Date.now();
     const lastRequest = session && session._lastLoadFuelRequest;
@@ -9252,6 +9272,8 @@ class DogmaService extends BaseService {
       fuelItems,
       sourceLocationID,
       fuelCapacity,
+      tankID,
+      assemblyState: creationDogmaContext?.state,
       dockedLocationID: getDockedLocationID(session) || 0,
     });
     if (!loadResult.success) {
@@ -9287,6 +9309,14 @@ class DogmaService extends BaseService {
       `[DogmaIM] LoadFuel loaded ship=${shipID} type=${fuelTypeID} ` +
       `qty=${quantity} fuelCharge=${previousFuelCharge}->${nextFuelCharge}/${fuelCapacity}`,
     );
+    if (creationDogmaContext?.state?.templateID) {
+      if (typeof session?.sendNotification === "function") {
+        const Creation = require("../frontier/creationService");
+        const network = new Creation().Handle_get_creation_network([shipID], session);
+        session.sendNotification("OnCreationNetwork", "clientID", [shipID, network]);
+      }
+      return loadResult.data.loadedQuantity;
+    }
     return null;
   }
   _formatLoadFuelUserError(loadResult, fuelTypeID) {
@@ -9554,8 +9584,8 @@ class DogmaService extends BaseService {
         shipAttributeValues,
         creationDogmaContext,
       );
-    } else if (session && session._space) {
-      delete session._space.pendingDogmaGetAllInfoCreationAttributeRefresh;
+    } else if (session) {
+      delete session._pendingDogmaGetAllInfoCreationAttributeRefresh;
     }
     log.debug(
       `[DogmaIM] GetAllInfo shipInfo entries=${shipInventoryInfoEntries.length} ` +
@@ -9590,6 +9620,7 @@ class DogmaService extends BaseService {
                   ? true
                   : !isDockedSession(session),
               compatibilityProfile: session && session.compatibilityProfile,
+              shipAttributes: shipAttributeValues,
             })
           : null,
       ],

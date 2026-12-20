@@ -7,6 +7,7 @@ from pathlib import Path
 import struct
 import sys
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -16,6 +17,7 @@ CLIENT_DIR = SCRIPT_DIR.parent
 sys.path.insert(0, str(CLIENT_DIR))
 
 import frontier_windows_client as windows_client  # noqa: E402
+import patch_frontier_features as feature_patcher  # noqa: E402
 
 
 PATCH_OFFSET = 0x450
@@ -167,6 +169,84 @@ class PePatchTests(unittest.TestCase):
         malformed_profile["source"]["sha256"] = hashlib.sha256(malformed).hexdigest()
         with self.assertRaises(windows_client.FrontierWindowsError):
             windows_client.inspect_blue_bytes(bytes(malformed), malformed_profile)
+
+
+class CodeArchivePatchTests(unittest.TestCase):
+    def test_resource_sync_updates_only_capacitor_and_fuel_without_damage_event(self):
+        fixture = compile(
+            """\
+class DogmaLocation:
+    def OnModuleAttributeChanges(self, changes):
+        for change in changes:
+            eventName, ownerID, itemID, attributeID, time, newValue, oldValue, _ = change
+""",
+            "clientDogmaLocation.py",
+            "exec",
+        )
+        source_method = feature_patcher.find_code_object(
+            fixture, feature_patcher.RESOURCE_SYNC_METHOD
+        )
+        method = feature_patcher.build_resource_sync_method(source_method)
+
+        values = {}
+        damage_events = []
+        log_events = []
+
+        class Attribute:
+            def __init__(self, attribute_id):
+                self.attribute_id = attribute_id
+
+            def SetBaseValue(self, value):
+                values[self.attribute_id] = value
+
+        attributes = {
+            attribute_id: Attribute(attribute_id)
+            for attribute_id in (3, 18, 482, 5635)
+        }
+        dogma_item = types.SimpleNamespace(attributes=attributes)
+        registry = types.SimpleNamespace(
+            get_dogma_item=lambda _item_id: dogma_item
+        )
+        handler_self = types.SimpleNamespace(
+            IsItemLoaded=lambda _item_id: True,
+            dogma_item_registry=registry,
+            dogmaStaticMgr=types.SimpleNamespace(damageStateAttributes=(3, 264, 266)),
+        )
+        handler = types.FunctionType(
+            method,
+            {
+                "const": types.SimpleNamespace(
+                    attributeQuantity=10000,
+                    attributeIsOnline=2,
+                    effectOnline=16,
+                ),
+                "sm": types.SimpleNamespace(
+                    ScatterEvent=lambda *args: damage_events.append(args)
+                ),
+                "log": types.SimpleNamespace(
+                    LogException=lambda *args, **kwargs: log_events.append((args, kwargs))
+                ),
+            },
+        )
+        changes = [
+            ("OnModuleAttributeChange", 1, 99, 18, 1, 400, 0, None),
+            ("OnModuleAttributeChange", 1, 99, 5635, 2, 1000, 0, None),
+            ("OnModuleAttributeChange", 1, 99, 482, 3, 400, 0, None),
+            ("OnModuleAttributeChange", 1, 99, 3, 4, 5, 0, None),
+            ("OnModuleAttributeChange", 1, 99, 18, 5, 1, 0),
+        ]
+        handler(handler_self, changes)
+
+        self.assertEqual(values, {18: 400, 5635: 1000, 3: 5})
+        self.assertEqual(
+            damage_events,
+            [("OnDamageStateChanged", 99, 3, 5, 0)],
+        )
+        self.assertEqual(
+            log_events[0][0],
+            ("OnModuleAttributeChanges::Unexpected exception",),
+        )
+        self.assertIs(log_events[0][1]["toMsgWindow"], 0)
 
 
 class ManifestTests(unittest.TestCase):

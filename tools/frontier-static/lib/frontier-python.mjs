@@ -54,6 +54,7 @@ function pythonEnvironment(buildRoot) {
     ...process.env,
     PATH: `${bin64}${path.delimiter}${process.env.PATH || ""}`,
     PYTHONPATH: frontierPythonPath(buildRoot),
+    PYTHONDONTWRITEBYTECODE: "1",
     PYTHONUTF8: "1",
   };
 }

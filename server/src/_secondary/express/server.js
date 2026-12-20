@@ -1,3 +1,4 @@
+const { isCycle8Build } = require("../../common/frontierBuilds");
 const fs = require("fs");
 const path = require("path");
 const http = require("http");
@@ -643,6 +644,36 @@ function createLoopbackCdnResponder(
   return server;
 }
 
+// The unmodified Cycle 8 client offers a local HTTP/2 option. Keep this
+// listener separate from the TLS endpoint and from the general HTTP proxy.
+function createFrontierDevGateway(bindHost) {
+  if (process.env.EVEJS_FRONTIER_LOCAL_DEV_GATEWAY !== "1") return null;
+  if (config.clientCompatibilityProfile !== "frontier" || !isCycle8Build(config.clientBuild) ||
+      bindHost !== "127.0.0.1") {
+    throw new Error("Development gateway requires a loopback-only Cycle 8 sandbox");
+  }
+  const gateway = http2.createServer();
+  gateway.on("sessionError", (error) => log.http2Err(`local session: ${error.message}`));
+  gateway.on("stream", (stream, headers) => {
+    stream.on("error", (error) => log.http2Err(`local stream: ${error.message}`));
+    // The h2c server has no Http2ServerResponse compatibility layer to
+    // forward gRPC trailers when the client half-closes a request stream.
+    stream.once("wantTrailers", () => {
+      if (!stream.destroyed && stream[GRPC_TRAILERS_PROPERTY]) {
+        stream.sendTrailers(stream[GRPC_TRAILERS_PROPERTY]);
+      }
+    });
+    if (stream.session.socket.remoteAddress !== "127.0.0.1" || headers[":method"] !== "POST" ||
+        !String(headers["content-type"]).startsWith("application/grpc") ||
+        !getGatewayStreamHandler()(stream, headers)) {
+      stream.respond({ ":status": 404 });
+      stream.end();
+    }
+  });
+  gateway.listen(26104, "127.0.0.1");
+  return gateway;
+}
+
 function createLocalSecureResponder(httpsPort, bindHost) {
   const { tlsOptions, certPem } = loadLocalTlsOptions();
 
@@ -954,6 +985,7 @@ function mountEvejsWebGatewayRoutes(app, runtimeContext) {
 function startServer(runtimeContext) {
   const express = require("express");
   const app = express();
+  require("./frontierSurvey").mountFrontierSurvey(app);
 
   app.use((req, res, next) => {
     const targetUrl = parseHttpProxyTarget(req);
@@ -1056,6 +1088,7 @@ function startServer(runtimeContext) {
   }
 
   const proxyServer = http.createServer(app);
+  const devGateway = createFrontierDevGateway(bindHost);
   const {
     mountEvejsWebGatewayUpgrades,
   } = require("./evejsWebGateway");
@@ -1065,6 +1098,7 @@ function startServer(runtimeContext) {
   );
 
   proxyServer.once("close", () => {
+    devGateway?.close();
     const gatewayRuntime = runtimeContext && runtimeContext.gatewayRuntime;
     if (gatewayRuntime && typeof gatewayRuntime.shutdown === "function") {
       gatewayRuntime.shutdown();

@@ -16,6 +16,13 @@ const probe = process.platform === "win32"
 const canRunPowerShell = process.platform === "win32" &&
   !probe.error && probe.status === 0;
 
+function copyCommonModule(fixtureRoot) {
+  const relative = path.join("tools", "frontier-client", "FrontierWindows.Common.psm1");
+  const destination = path.join(fixtureRoot, relative);
+  fs.mkdirSync(path.dirname(destination), { recursive: true });
+  fs.copyFileSync(path.join(REPO_ROOT, relative), destination);
+}
+
 function runScript(script, args) {
   return spawnSync(
     POWERSHELL,
@@ -70,14 +77,7 @@ test(
       startSource.replace(defaultPorts, `@(${resetGuardPort})`),
     );
     fs.copyFileSync(path.join(REPO_ROOT, "StopFrontier.ps1"), stopScript);
-    const commonModuleRelative = path.join(
-      "tools",
-      "frontier-client",
-      "FrontierWindows.Common.psm1",
-    );
-    const commonModule = path.join(fixtureRoot, commonModuleRelative);
-    fs.mkdirSync(path.dirname(commonModule), { recursive: true });
-    fs.copyFileSync(path.join(REPO_ROOT, commonModuleRelative), commonModule);
+    copyCommonModule(fixtureRoot);
 
     const build = "9994408";
     const generatedRoot = path.join(
@@ -267,6 +267,7 @@ test(
 
     const startScript = path.join(fixtureRoot, "StartFrontierServer.ps1");
     fs.copyFileSync(path.join(REPO_ROOT, "StartFrontierServer.ps1"), startScript);
+    copyCommonModule(fixtureRoot);
     const build = "9994409";
     const generatedRoot = path.join(
       fixtureRoot,
@@ -328,6 +329,7 @@ test(
         .replace(markerWrite, "        throw 'injected PID-marker failure'"),
     );
 
+    copyCommonModule(fixtureRoot);
     const build = "9994410";
     const generatedRoot = path.join(
       fixtureRoot,

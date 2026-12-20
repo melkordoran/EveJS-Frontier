@@ -22,6 +22,7 @@ function clearTrackingState(entity) {
   entity.lastPilotWarpMaxSpeedRampIndex = -1;
   entity.lastWarpDiagnosticStamp = null;
   entity.manualFlightActive = false;
+  entity.flightFrame = null;
   entity.manualPitch = null;
   entity.manualYawRate = 0;
   entity.manualPitchVelocity = 0;

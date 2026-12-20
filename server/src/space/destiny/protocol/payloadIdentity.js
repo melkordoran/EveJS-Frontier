@@ -5,6 +5,7 @@ const {
   normalizeEntityID: normalizeExactEntityID,
 } = require("../identity/entityID");
 const {
+  FLIGHT_PAYLOAD_COUNTS,
   getCanonicalPayloadName,
   isDestinyPayload,
 } = require("./payloads");
@@ -14,6 +15,7 @@ const {
 // Legacy general massive-state actions are diagnostic input, not a routing
 // source, so they are deliberately absent as well.
 const PRIMARY_ENTITY_ARGUMENT_COUNTS = Object.freeze({
+  ...FLIGHT_PAYLOAD_COUNTS,
   AddBall: 17,
   CloakBall: 3,
   EntityWarpIn: 5,
@@ -73,9 +75,8 @@ function getPayloadPrimaryEntityID(payload, options = {}) {
 
   try {
     const args = payload[1];
-    if (args.length !== minimumArgumentCount) {
-      return null;
-    }
+    // isDestinyPayload already validates the complete shape, including
+    // the variant arities of the Cycle 8 manual flight setters.
     const customNormalizer = (
       options &&
       typeof options === "object" &&

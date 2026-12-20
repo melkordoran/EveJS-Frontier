@@ -1,5 +1,7 @@
 "use strict";
 
+const { isCycle8Build } = require("../../common/frontierBuilds");
+
 /**
  * Behavior-aware Creation module ability registry and dispatch.
  *
@@ -22,6 +24,7 @@
  */
 
 const path = require("path");
+const config = require("../../config");
 
 const log = require(path.join(__dirname, "../../utils/logger"));
 const { getCreationModule } = require(path.join(__dirname, "./creationStaticData"));
@@ -48,6 +51,12 @@ function toInt(value, fallback = 0) {
 
 function getModuleBehaviorName(typeID) {
   const module = getCreationModule(typeID);
+  // This build assigns the controller a generic behavior. Only the
+  // dedicated controller has the headlightsOn activation contract.
+  if (Number(typeID) === 98613 && module?.behavior === "generic" &&
+      config.clientCompatibilityProfile === "frontier" && isCycle8Build(config.clientBuild)) {
+    return "headlight_controller";
+  }
   const behavior = module && typeof module.behavior === "string"
     ? module.behavior.trim()
     : "";

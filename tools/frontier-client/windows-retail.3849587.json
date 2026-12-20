@@ -1,0 +1,23 @@
+{
+  "format": "evejs-frontier-signed-windows-v1",
+  "build": 3849587,
+  "sync": 3849587,
+  "codename": "cycle-8",
+  "branch": "//frontier/cycle-8",
+  "version": "20.04",
+  "region": "ccp",
+  "machoVersion": 489,
+  "birthday": 170472,
+  "universeSchema": 15,
+  "sha256": {
+    "start.ini": "2c18fa1ffd15656ee7897b37ff7b93a4531a70d51eb5577a99b647471c08b209",
+    "bin64/blue.pyd": "7316682e79c0c8f56ac986a142a53b280d295565365ea002a7e3dad23e00ae4d",
+    "bin64/exefile.exe": "2a60d1c58b9c759892df580c4028d286757f976765c3800e3f9ac39136dfc54e",
+    "code.ccp": "c08ebc0c6ea97647fa3738e1e40a5dd8d089cfefd5bb67951a7e031d350d22f5",
+    "manifest.dat": "a0b086446219a4685e5741c95a14af4ac133a4d52009be16b13d9bdfca0ac257",
+    "resfileindex.txt": "92c79c700a346ab29ff8bf4573395a24383183ca93416e24035bd7f94ecadb85",
+    "bin64/cacert.pem": "54abc073292ab1b3ea95361d7e9fbc0fdf3c2b74777f0a4e2b6ec26670f0a453",
+    "bin64/packages/certifi/cacert.pem": "54abc073292ab1b3ea95361d7e9fbc0fdf3c2b74777f0a4e2b6ec26670f0a453",
+    "bin64/python312.dll": "0acd33622cf98bce15062d8b159562b767612f72fb2bdd7641178263b7d49419"
+  }
+}

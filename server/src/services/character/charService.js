@@ -7,6 +7,7 @@
  * TODO: update support for new database controller
  */
 
+const { isCycle8Build } = require("../../common/frontierBuilds");
 const BaseService = require("../baseService");
 const log = require("../../utils/logger");
 const config = require("../../config");
@@ -71,9 +72,13 @@ const {
 } = require("../ship/rookieShipRuntime");
 const {
   ensureCreationState,
+  readCreationState,
 } = require("../frontier/creationRuntime");
 const {
+  getActiveShipItem,
+  ITEM_FLAGS,
   listCharacterItems,
+  moveShipToSpace,
   removeInventoryItem,
 } = require("../inventory/itemStore");
 const {
@@ -125,8 +130,12 @@ const CHARACTER_CREATION_VALIDATION_SESSION_KEY =
   "_characterCreationValidationEnabled";
 const CHARACTER_CREATION_VALIDATION_ROLE_MASK =
   ROLE_CONTENT | ROLE_QA | ROLE_PROGRAMMER | ROLE_GML;
-const FRONTIER_STARTER_SHIP_TYPE_ID = 95276;
-const FRONTIER_STARTER_SHIP_NAME = "Creation";
+const cycle8 = config.clientCompatibilityProfile === "frontier" && isCycle8Build(config.clientBuild);
+const FRONTIER_STARTER_SHIP_TYPE_ID = cycle8
+  ? require("../frontier/creationStaticData").ASSEMBLY_TYPE_ID : 95276;
+const castStarter = cycle8 && require("../frontier/localCycle8").castingSandboxEnabled();
+const starterTemplateID = castStarter ? require("../frontier/castMath").TESTBED : 1;
+const FRONTIER_STARTER_SHIP_NAME = castStarter ? "Cast Testbed" : cycle8 ? "Starter" : "Creation";
 
 /**
  * Build a util.KeyVal PyObject — the only working PyObject type in V23.02
@@ -448,6 +457,38 @@ function resolveStarterLocationContext(bloodlineProfile, schoolID) {
   };
 }
 
+// The local Cycle 8 universe has no dockable station in its client delta.
+// Its bootstrap hangar is only a provisioning location for the rookie ship.
+// Run at selection, after the ownership and duplicate-session checks, so
+// pilots created before this fix can also enter space on their next login.
+function launchLocalStarter(charId, character) {
+  if (!cycle8 || !character || character.stationID !== 60000001 ||
+      character.solarSystemID !== 30000189 || character.structureID) return;
+  const ship = getActiveShipItem(charId);
+  if (!ship || ship.ownerID !== charId || ship.itemID !== character.shipID ||
+      ship.typeID !== FRONTIER_STARTER_SHIP_TYPE_ID ||
+      ship.locationID !== character.stationID || ship.flagID !== ITEM_FLAGS.HANGAR ||
+      ship.spaceState || readCreationState(ship)?.templateID !== starterTemplateID) return;
+
+  const site = worldData.getLandscapeSiteByID(80000001);
+  const position = site?.position;
+  if (site?.solarSystemID !== character.solarSystemID ||
+      ![position?.x, position?.y, position?.z].every(Number.isFinite)) {
+    throwWrappedUserError("CustomInfo", { info: "The local starter site is unavailable." });
+  }
+  // Never reposition ships on subsequent space logins. The normal session
+  // reconciliation derives the pilot's system from the persisted ship.
+  const result = moveShipToSpace(ship.itemID, site.solarSystemID, {
+    position: { ...position, z: position.z + 5000 + (charId % 100) * 250 },
+    direction: { x: 0, y: 0, z: -1 },
+    mode: "STOP",
+  });
+  if (!result.success) {
+    throwWrappedUserError("CustomInfo", { info: "The starter ship could not enter space." });
+  }
+  log.info(`[CharService] Launched starter ship=${ship.itemID} site=${site.itemID}`);
+}
+
 function resolveFrontierStarterLocationContext(groupID) {
   if (
     String(config.clientCompatibilityProfile || "").toLowerCase() !==
@@ -697,6 +738,7 @@ class CharService extends BaseService {
     const trainingDetails = [null, null];
 
     const characterDetails = [];
+    const systemNames = new Map();
     for (const [charId, rawCharacter] of Object.entries(characters)) {
       if (characterBelongsToAccount(rawCharacter, userId)) {
         const character = getCharacterRecord(charId) || rawCharacter;
@@ -706,6 +748,11 @@ class CharService extends BaseService {
         const paperDollState = resolvePaperDollState(character, 2);
         const trainingInfo = buildTrainingSelectionInfo(cid);
         const selectionStationID = resolveCharacterSelectionStationID(character);
+        if (cycle8) {
+          const id = Number(character.solarSystemID);
+          const system = worldData.getSolarSystemByID(id);
+          if (system?.solarSystemName) systemNames.set(id, system.solarSystemName);
+        }
         characterDetails.push(
           buildKeyVal([
             ["characterID", cid],
@@ -785,6 +832,7 @@ class CharService extends BaseService {
       trainingDetails,
       { type: "list", items: characterDetails },
       wars,
+      ...(cycle8 ? [{ type: "dict", entries: [...systemNames] }] : []),
     ];
   }
 
@@ -1179,6 +1227,7 @@ class CharService extends BaseService {
       const creationResult = ensureCreationState(
         rookieShipResult.data.ship,
         newCharId,
+        castStarter ? starterTemplateID : undefined,
       );
       if (!creationResult.success) {
         log.warn(
@@ -1390,9 +1439,14 @@ class CharService extends BaseService {
     return false;
   }
 
-  Handle_GetCharacterInfo(args, session) {
+  Handle_GetCharacterInfo(args, session, kwargs) {
     log.debug("[CharService] GetCharacterInfo");
-    return this.Handle_GetCharacterToSelect(args, session);
+    // Cycle 8's own_characters() iterates the account's pilots. An explicit
+    // character request still uses the existing single-record contract.
+    if (cycle8 && !args?.length && !resolveCharacterRequestId(args, kwargs)) {
+      return this.Handle_GetCharactersToSelect(args, session);
+    }
+    return this.Handle_GetCharacterToSelect(args, session, kwargs);
   }
 
   Handle_GetCharOmegaDowngradeStatus(args, session, kwargs) {
@@ -1501,6 +1555,7 @@ class CharService extends BaseService {
 
     let applyResult;
     try {
+      launchLocalStarter(charId, characterRecord);
       applyResult = applyCharacterToSession(session, charId, {
         emitNotifications: false,
         logSelection: true,

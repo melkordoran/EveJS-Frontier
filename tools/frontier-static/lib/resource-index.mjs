@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { createHash } from "node:crypto";
 
 export function parseResourceIndex(text) {
   const entries = new Map();
@@ -64,6 +65,10 @@ export function resolveIndexedResource(entries, logicalPath, resFilesRoot) {
   if (!fs.existsSync(physicalPath) || !fs.statSync(physicalPath).isFile()) {
     throw new Error(`Indexed Frontier resource is missing: ${logicalPath} -> ${physicalPath}`);
   }
+  const relative = path.relative(fs.realpathSync(root), fs.realpathSync(physicalPath));
+  if (relative.startsWith("..") || path.isAbsolute(relative)) {
+    throw new Error(`Indexed resource escapes ResFiles: ${logicalPath}`);
+  }
   const actualSize = fs.statSync(physicalPath).size;
   if (actualSize !== entry.unpackedSize) {
     throw new Error(
@@ -72,5 +77,9 @@ export function resolveIndexedResource(entries, logicalPath, resFilesRoot) {
     );
   }
 
+  if (/^[\da-f]{32}$/i.test(entry.sourceHash) &&
+      createHash("md5").update(fs.readFileSync(physicalPath)).digest("hex") !== entry.sourceHash.toLowerCase()) {
+    throw new Error(`Indexed Frontier resource hash mismatch: ${logicalPath}`);
+  }
   return { ...entry, physicalPath };
 }

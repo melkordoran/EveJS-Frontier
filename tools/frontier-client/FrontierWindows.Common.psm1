@@ -1,6 +1,11 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+function Test-FrontierSignedBuild {
+    param([Parameter(Mandatory)] [int]$Build)
+    return $Build -in @(3849587, 3856649, 3862672, 3869583)
+}
+
 function Get-FrontierNodePath {
     $command = Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue |
         Select-Object -First 1
@@ -428,6 +433,96 @@ function Write-FrontierPrivateLinesAtomic {
     }
 }
 
+function Set-FrontierSandboxChatPreference {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [int]$Build,
+        [Parameter(Mandatory)] [string]$StageRoot,
+        [Parameter(Mandatory)] [ValidatePattern('^[A-Za-z0-9._-]+$')] [string]$SettingsProfile,
+        [switch]$LocalDevGateway,
+        [switch]$DryRun
+    )
+    if (-not (Test-FrontierSignedBuild -Build $Build)) {
+        throw 'Sandbox chat requires a signed Cycle 8 build.'
+    }
+    $base = Join-Path $env:LOCALAPPDATA 'EveJS-Frontier\windows\staged-client'
+    $null = Read-FrontierStageMarker -StageRoot $StageRoot -ExpectedBuild $Build -ExpectedBase $base
+    $stage = [IO.Path]::GetFullPath($StageRoot).TrimEnd('\', '/')
+    if (-not (Test-FrontierSamePath $stage (Join-Path $base $Build))) {
+        throw 'Refusing to configure chat outside the isolated client.'
+    }
+
+    # Match GetClientUniqueFolderName for /server:127.0.0.1. Never search for
+    # prefs.ini across profiles. The Stillness profile must never be selected.
+    $folder = ($stage.ToLowerInvariant().Replace(':', '') -replace '[\\/ ]', '_') + '_127.0.0.1'
+    $parent = [IO.Path]::GetFullPath($env:LOCALAPPDATA)
+    foreach ($part in @('CCP', 'EVE', $folder, "settings_$SettingsProfile")) {
+        $parent = Join-Path $parent $part
+        if (Test-Path -LiteralPath $parent) {
+            $item = Get-Item -LiteralPath $parent -Force
+            if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw "Unsafe chat profile directory: $parent"
+            }
+        }
+        elseif (-not $LocalDevGateway -or $DryRun) { return }
+        else { [void][IO.Directory]::CreateDirectory($parent) }
+    }
+
+    $prefs = Join-Path $parent 'prefs.ini'
+    $exists = Test-Path -LiteralPath $prefs
+    $before = [byte[]]::new(0)
+    if ($exists) {
+        $item = Get-Item -LiteralPath $prefs -Force
+        if ($item.PSIsContainer -or $item.LinkType -or $item.Length -gt 1MB -or
+            ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Unsafe sandbox preferences: $prefs"
+        }
+        $before = [IO.File]::ReadAllBytes($prefs)
+    }
+    # Round-trip all other bytes exactly, including non-ASCII profile values.
+    $text = [Text.Encoding]::Latin1.GetString($before)
+    $pattern = [regex]'(?im)^[ \t]*chatserver_disable_tls[ \t]*=[^\r\n]*'
+    $entries = $pattern.Matches($text)
+    if ($text.Contains([char]0) -or $entries.Count -gt 1 -or
+        ($entries.Count -eq 1 -and $entries[0].Value -cnotmatch '^[ \t]*chatserver_disable_tls[ \t]*=[ \t]*[01][ \t]*$')) {
+        throw "Unexpected or ambiguous sandbox chat preference: $prefs"
+    }
+    $value = 'chatserver_disable_tls=' + [int]$LocalDevGateway.IsPresent
+    if ($entries.Count) { $updated = $pattern.Replace($text, $value) }
+    elseif ($LocalDevGateway) {
+        $nl = if ($text.Contains("`r`n")) { "`r`n" } else { "`n" }
+        $updated = $text + $(if ($text -and -not $text.EndsWith("`n")) { $nl }) + $value
+    }
+    else { return }
+    if ($DryRun -or $text -ceq $updated) { return }
+
+    $tmp = Join-Path $parent ('.prefs-' + [guid]::NewGuid().ToString('N') + '.tmp')
+    $backup = Join-Path $parent ('prefs.before-evejs-chat-' + [guid]::NewGuid().ToString('N') + '.bak')
+    $bytes = [Text.Encoding]::Latin1.GetBytes($updated)
+    try {
+        $file = [IO.File]::Open($tmp, 'CreateNew', 'Write', 'None')
+        try {
+            $file.Write($bytes)
+            $file.Flush($true)
+        }
+        finally { $file.Dispose() }
+        if (-not [Linq.Enumerable]::SequenceEqual($bytes, [IO.File]::ReadAllBytes($tmp))) {
+            throw 'Failed to verify the updated sandbox preferences.'
+        }
+        if ($exists) {
+            if (-not [Linq.Enumerable]::SequenceEqual($before, [IO.File]::ReadAllBytes($prefs))) {
+                throw 'Sandbox preferences changed during launch.'
+            }
+            [IO.File]::Replace($tmp, $prefs, $backup)
+            Write-Host "[evejs-frontier] Previous staged preferences saved at $backup"
+        }
+        else { [IO.File]::Move($tmp, $prefs) }
+    }
+    finally {
+        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force }
+    }
+}
+
 function Protect-FrontierLaunchArgument {
     param([Parameter(Mandatory)] [string]$Argument)
     if ($Argument -match '(?i)^/(ssoToken|refreshToken|LauncherData|deviceID|machineHash|journeyID)=') {
@@ -440,6 +535,7 @@ function Protect-FrontierLaunchArgument {
 }
 
 Export-ModuleMember -Function @(
+    'Test-FrontierSignedBuild',
     'Get-FrontierNodePath',
     'Get-FrontierNpmPath',
     'Get-FrontierPython312Path',
@@ -453,5 +549,6 @@ Export-ModuleMember -Function @(
     'Get-FrontierClientProcessState',
     'Set-FrontierPrivateFileAcl',
     'Write-FrontierPrivateLinesAtomic',
+    'Set-FrontierSandboxChatPreference',
     'Protect-FrontierLaunchArgument'
 )

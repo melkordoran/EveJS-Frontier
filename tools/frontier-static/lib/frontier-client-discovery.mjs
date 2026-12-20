@@ -1,8 +1,10 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createHash } from "node:crypto";
 
 import { readStartIni } from "./start-ini.mjs";
+import { signedClientForBuild } from "../../frontier-client/signed-clients.mjs";
 
 const DISCOVERY_FORMAT = "evejs-frontier-client-discovery-v1";
 
@@ -128,7 +130,18 @@ function validateClientLayout(layout) {
   const sync = parseNumericIniValue(startIni["main.sync"], "sync");
 
   const files = { startIni: startIniPath };
+  const signedClient = signedClientForBuild(build);
+  const streamed = Boolean(signedClient);
+  if (streamed) {
+    for (const [relative, expected] of Object.entries(signedClient.sha256)) {
+      const file = path.join(buildRoot, relative);
+      if (!isFile(file) || createHash("sha256").update(fs.readFileSync(file)).digest("hex") !== expected) {
+        throw new Error(`Frontier ${build} missing or mismatched retail file: ${relative}`);
+      }
+    }
+  }
   for (const [name, relativePath] of Object.entries(REQUIRED_BUILD_FILES)) {
+    if (streamed && name === "mapObjects") continue;
     const filePath = path.join(buildRoot, relativePath);
     if (!isFile(filePath)) {
       throw new Error(`Frontier ${name} not found: ${filePath}`);
@@ -183,6 +196,11 @@ function validateClientLayout(layout) {
     resFilesRoot,
     nativeBlueName: path.basename(files.nativeBlue),
     metadata: {
+      ...(streamed && {
+        universeSchema: signedClient.universeSchema,
+        machoVersion: signedClient.machoVersion,
+        birthday: signedClient.birthday,
+      }),
       appName,
       build,
       sync,

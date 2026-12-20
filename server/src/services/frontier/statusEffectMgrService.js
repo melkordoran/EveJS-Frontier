@@ -47,6 +47,11 @@ class StatusEffectMgrService extends BaseService {
     return [0.0, false];
   }
 
+  Handle_get_temporal_drift_map_data() {
+    // The sandbox has no systems affected by relativistic strain.
+    return buildDict([]);
+  }
+
   Handle_get_effect_config() {
     return buildNeutralStatusEffectConfig();
   }

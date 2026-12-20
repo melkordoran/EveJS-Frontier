@@ -1,3 +1,4 @@
+const { isCycle8Build } = require("../common/frontierBuilds");
 const crypto = require("crypto");
 const path = require("path");
 const { performance } = require("perf_hooks");
@@ -566,6 +567,7 @@ const {
 const {
   createMovementManualFlightCommands,
 } = require(path.join(__dirname, "./destiny/commands/manualFlightCommands.js"));
+const { applyFlightInputs } = require("./destiny/commands/frontierFlightInputs");
 const {
   applyPendingDockStateCommand,
 } = require(path.join(__dirname, "./destiny/commands/docking.js"));
@@ -1192,6 +1194,8 @@ const ENABLE_PILOT_WARP_FACTOR_OPTION_A = false;
 const PILOT_WARP_FACTOR_OPTION_A_SCALE = 1.15;
 // Frontier exposes per-ball warp coefficients. Set the legacy Destiny profile
 // before WarpTo so the native solver remains in flight while Warp FX prepares.
+const CYCLE8_SANDBOX = isFrontierStartupProfile(config.clientCompatibilityProfile) &&
+  isCycle8Build(config.clientBuild);
 const INDIVIDUAL_WARP_FACTORS = isFrontierStartupProfile(
   config.clientCompatibilityProfile,
 )
@@ -18418,6 +18422,7 @@ function buildShipEntityCore(source, systemID, options = {}) {
       .filter((entry) => entry > 0)
       .sort((left, right) => left - right),
     modules: normalizeSlimShipModules(source.modules),
+    ...(source.composition ? { composition: source.composition } : {}),
     shipStance: shipStanceRuntime.buildShipStanceSlimTuple(source, {
       existingSlimValue: source.shipStance,
     }),
@@ -18443,6 +18448,9 @@ function buildShipEntityCore(source, systemID, options = {}) {
     maxVelocity,
     maxAngularSpeed,
     angularAgility,
+    ...(CYCLE8_SANDBOX ? { brakeForce: resolveShipAngularAttribute(
+      passiveResourceState, source.typeID, "brakeForce", 0,
+    ) } : {}),
     angularVelocity: { x: 0, y: 0, z: 0 },
     alignTime,
     maxAccelerationTime,
@@ -18609,6 +18617,7 @@ function buildShipEntity(session, shipItem, systemID) {
     passiveResourceState,
     spaceState: shipItem.spaceState || {},
     modules: initialModules,
+    composition: creationDogmaContext?.composition,
     securityStatus:
       characterData.securityStatus ?? characterData.securityRating ?? 0,
     bounty: characterData.bounty ?? 0,
@@ -18651,6 +18660,7 @@ function buildRuntimeShipEntity(shipSpec, systemID, options = {}) {
 
   return buildShipEntityCore({
     ...source,
+    composition: creationDogmaContext?.composition ?? source.composition,
     passiveResourceState,
   }, systemID, {
     session: options.session || null,
@@ -20457,6 +20467,9 @@ class SolarSystemScene {
     this.staticEntitiesByID = new Map();
 
     for (const station of worldData.getStationsForSystem(this.systemID)) {
+      // These two synthetic locations only support character provisioning.
+      // Neither is a space object in the streamed universe.
+      if (CYCLE8_SANDBOX && [60000001, 60000002].includes(station.stationID)) continue;
       const entity = buildStaticStationEntity(station);
       this.addStaticEntity(entity);
     }
@@ -38021,6 +38034,30 @@ class SolarSystemScene {
     return result;
   }
 
+  applyFlightInputs(session, packet) {
+    const entity = this.getShipEntityForSession(session);
+    const now = this.getCurrentSimTimeMs();
+    if (!CYCLE8_SANDBOX || !entity || entity.mode === "WARP" || entity.pendingDock ||
+        hasPendingPilotWarpLanding(session, entity) || isShipMovementLockedByRuntime(entity, now) ||
+        (config.strafeEnabled === false && packet.calls.some(([name]) => name === "CmdSetStrafingThrust"))) {
+      return null;
+    }
+    this.cancelStargateJumpCloakBeforePilotCommand(session, "movement");
+    const stamp = this.getHistorySafeSessionDestinyStamp(session, now, 1);
+    const actions = applyFlightInputs(entity, packet, clearTrackingState);
+    this.broadcastPilotCommandMovementUpdates(
+      session, actions.map((payload) => ({ stamp, payload })), now,
+    );
+    this.scheduleWatcherMovementAnchor(entity, now, "flightInputs");
+    this.cancelStargateJumpCloakAfterCommand(session, true, "movement");
+    this.retireInactiveFleetWarpCommandAssociation(entity);
+    this.processSessionShipCloakProximityDecloak(session);
+    this.flushDirectDestinyNotificationBatchIfIdle();
+    // Tick persistence already coalesces manual movement. Writing inventory
+    // on every input would force up to fifty SQLite transactions per second.
+    return stamp;
+  }
+
   setPitch(session, pitch) {
     const entity = this.getShipEntityForSession(session);
     if (
@@ -39712,6 +39749,11 @@ class SolarSystemScene {
       // Notifications are throttled to ~500 ms to avoid flooding the
       // client (which itself only polls at 500 ms intervals).
       // -----------------------------------------------------------------
+      if (CYCLE8_SANDBOX && entity.kind === "ship" && entity.composition &&
+          Number(config.clientBuild) === 3869583 && isReadyForDestiny(entity.session) &&
+          entity.capacitorChargeRatio < 1 && !(entity.capacitorRechargeRate > 0)) {
+        lazyRequire("../services/frontier/castRecharge").tickCharge(entity, deltaSeconds);
+      }
       if (
         entity.kind === "ship" &&
         toFiniteNumber(entity.capacitorCapacity, 0) > 0 &&
@@ -42101,7 +42143,9 @@ class SpaceRuntime {
       return null;
     }
 
-    const shouldReconcileUniverseSites = options.reconcileUniverseSites !== false;
+    // Cycle 8 has its own authored landscape entries. Generating conventional
+    // dungeons here can stall login and spawn objects absent from the map.
+    const shouldReconcileUniverseSites = !CYCLE8_SANDBOX && options.reconcileUniverseSites !== false;
     const entryPreparation = this.prepareUniverseSitesForPlayerEntry(numericSystemID, {
       ...options,
       reconcileUniverseSites: shouldReconcileUniverseSites,
@@ -42213,7 +42257,7 @@ class SpaceRuntime {
       return null;
     }
 
-    const shouldReconcileUniverseSites = options.reconcileUniverseSites !== false;
+    const shouldReconcileUniverseSites = !CYCLE8_SANDBOX && options.reconcileUniverseSites !== false;
     const entryPreparation = this.prepareUniverseSitesForPlayerEntry(numericSystemID, {
       ...options,
       reconcileUniverseSites: shouldReconcileUniverseSites,

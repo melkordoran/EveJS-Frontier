@@ -107,6 +107,12 @@ class ScanningService extends BaseService {
     this._buildScanResponse = dependencies.buildScanResponse || buildScanResponse;
   }
 
+  Handle_get_own_signature_readout() {
+    // OwnSignatureReadout is optional. No channel estimate is available
+    // until the local sensor model supplies per-channel observation ranges.
+    return null;
+  }
+
   Handle_directional_scan(_args, session, kwargs) {
     const request = this._normalizeScanRequest(unwrapMarshalValue(kwargs) || {});
     if (request.errorMsg) {

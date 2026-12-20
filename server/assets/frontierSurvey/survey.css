@@ -1,0 +1,78 @@
+* { box-sizing: border-box; }
+:root {
+  color-scheme: dark;
+  --bg: #0e1216; --panel: #161d24; --edge: #303c49; --muted: #afbdca;
+  --ink: #f2f6fa; --accent: #ffa668; --teal: #76d3c4;
+}
+body { margin: 0; color: var(--ink); font: 15px/1.5 system-ui, sans-serif; background: var(--bg); }
+header, main { width: min(1180px, 94vw); margin: 0 auto; }
+header, .row, .filters, .routeInputs, .bar, #totals, .chips, #route, #legend { display: flex; align-items: center; gap: .8rem; }
+header, .row, .filters, .bar { justify-content: space-between; }
+header { padding: 32px 0 18px; }
+h1, h2, h3, p { margin: 0; }
+h1 { font-size: clamp(28px, 3vw, 42px); letter-spacing: -.04em; }
+h2 { font-size: 32px; line-height: 1.2; }
+h2, #state, #totals b, #coordinate, .system, .kicker, #legend, #date { font-family: Consolas, monospace; }
+h3 { font-weight: 610; font-size: 18px; }
+#travel.kicker { text-transform: none; margin-top: .8rem; letter-spacing: .02em; }
+.kicker, #state { color: var(--accent); letter-spacing: .08em; text-transform: uppercase; font-size: 13px; }
+.stamp, #range, #systemFields, .note, #legend, footer, label, aside .row, summary span, #totals span { color: var(--muted); font-size: 14px; }
+#date { text-align: right; }
+#totals { padding: 14px 0; border-block: 1px solid var(--edge); flex-wrap: wrap; justify-content: space-between; }
+#totals b { font-size: 22px; color: var(--ink); margin-right: .4rem; }
+#layout:not([hidden]) { display: grid; grid-template-columns: minmax(230px, 28%) minmax(0, 1fr); gap: 34px; margin-top: 26px; }
+aside { position: sticky; top: 16px; align-self: start; }
+input, select, button { font: inherit; background: var(--panel); color: var(--ink); border: 1px solid var(--edge); border-radius: 5px; padding: .45em .66em; }
+input[type=search] { width: 100%; margin: 6px 0; }
+input[type=checkbox] { accent-color: var(--teal); margin: 0 .15em 0 0; }
+button, select, input[type=checkbox], summary, circle[tabindex] { cursor: pointer; }
+button:hover, select:hover { border-color: var(--teal); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.filters { margin: .6rem 0 1.4rem; }
+#systems { overflow-y: auto; max-height: calc(100vh - 215px); margin-top: 6px; }
+.system { display: flex; justify-content: space-between; align-items: center; padding: 12px; width: 100%; background: transparent; border: 1px solid transparent; border-bottom-color: var(--edge); }
+.system small { display: block; text-align: left; color: var(--muted); margin-top: 2px; }
+.system[aria-current=true] { background: var(--panel); border-left: 3px solid var(--accent); color: var(--accent); }
+.system[data-visited=true] small, .chips button, #route button { color: var(--teal); }
+#state { border: 1px solid var(--edge); padding: .4em .75em; border-radius: 3px; }
+#range { margin-top: .7rem; }
+.box { border: 1px solid var(--edge); background-color: var(--panel); padding: 20px; border-radius: 10px; margin-top: 18px; }
+.box p, #objects { margin-top: .65rem; }
+.box select, .box button { background: var(--bg); }
+.box button { font-size: 13px; }
+.routeInputs, #route, #legend, .chips { flex-wrap: wrap; gap: .5rem; }
+#route, .chips:not(:empty), .routeInputs { margin-top: .85rem; }
+.routeInputs { align-items: flex-end; }
+.routeInputs label { flex: 1; }
+.routeInputs select { display: block; width: 100%; margin-top: 4px; }
+.routeInputs > span { margin-bottom: 8px; }
+.bar { gap: 1rem; margin: 8px 0; font-size: 14px; }
+.bar span { width: 108px; }
+.bar b { font-weight: normal; width: 3.4em; text-align: right; font-variant-numeric: tabular-nums; }
+meter { flex: 1; min-width: 30px; }
+meter::-webkit-meter-bar { background: var(--edge); border: 0; }
+meter::-webkit-meter-optimum-value { background: var(--teal); }
+#plot { display: block; width: 100%; background-color: var(--bg); margin-top: 1rem; }
+line { stroke: var(--edge); stroke-dasharray: 4 6; }
+circle { fill: currentColor; stroke: var(--bg); stroke-width: 1.3; }
+circle.selected { stroke: var(--ink); stroke-width: 2; }
+.planet { color: var(--teal); } .moon { color: #c1cdf4; } .stellar_object { color: #ffce66; }
+.stargate { color: var(--accent); } .lagrange_point { color: #c59cfb; }
+#legend { margin-block: 8px 16px; font-size: 12px; }
+#coordinate { color: var(--teal); overflow-wrap: anywhere; font-size: 14px; }
+details { padding-block: .65rem; border-top: 1px solid var(--edge); overflow-wrap: anywhere; }
+summary span { margin-left: .6rem; }
+details p { color: var(--muted); }
+footer { margin: 26px 0; border-top: 1px solid var(--edge); padding-top: 18px; }
+#error { color: var(--accent); }
+@media (max-width: 740px) {
+  #layout:not([hidden]) { grid-template-columns: minmax(0, 1fr); gap: 22px; }
+  aside { position: static; }
+  #systems { max-height: 200px; }
+  header, .row { flex-wrap: wrap; }
+  #date { text-align: left; }
+  #totals { display: grid; grid-template-columns: 1fr 1fr; }
+  .box { padding: 14px; }
+  select { max-width: 100%; }
+  .bar { gap: .4rem; }
+}

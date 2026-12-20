@@ -1,5 +1,7 @@
 "use strict";
 
+const { isCycle8Build } = require("../../../common/frontierBuilds");
+
 const {
   isEntityInActiveWarp,
 } = require("../simulation/warpPhase");
@@ -515,18 +517,22 @@ function appendFrontierCommonBallTail(chunks, entity, options = {}) {
   pushFloat(chunks, toFiniteNumber(entity && entity.collisionScale, 1));
 }
 
-function appendFrontierFreeBallConfiguration(chunks, entity) {
+function appendVector3d(chunks, vector) {
+  pushDouble(chunks, vector.x);
+  pushDouble(chunks, vector.y);
+  pushDouble(chunks, vector.z);
+}
+
+function appendFrontierFreeBallConfiguration(chunks, entity, angularVelocity = null) {
   // Native defaults for dynamical orientation and individual warp factors.
   pushFloat(chunks, Math.max(0, toFiniteNumber(entity && entity.maxAngularSpeed, 0)));
-  pushDouble(chunks, 0);
-  pushDouble(chunks, 0);
-  pushDouble(chunks, 0);
+  appendVector3d(chunks, angularVelocity || buildVector());
   pushFloat(chunks, Math.max(0, toFiniteNumber(entity && entity.angularAgility, 1)));
   pushDouble(chunks, -1);
   pushDouble(chunks, -1);
 }
 
-function appendFrontierModeData(chunks, entity, mode) {
+function appendFrontierModeData(chunks, entity, mode, cycle8 = false) {
   switch (mode) {
     case BALL_MODE.GOTO: {
       const targetPoint = getShipTargetPoint(entity);
@@ -541,6 +547,7 @@ function appendFrontierModeData(chunks, entity, mode) {
       const targetPoint = getShipTargetPoint(entity);
       pushBigInt64(chunks, getEntityFollowID(entity));
       pushFloat(chunks, getEntityFollowRange(entity));
+      if (cycle8) break;
       pushDouble(chunks, targetPoint.x);
       pushDouble(chunks, targetPoint.y);
       pushDouble(chunks, targetPoint.z);
@@ -597,6 +604,7 @@ function encodeFrontierRigidBall(entity) {
 }
 
 function encodeFrontierFreeBall(entity, options = {}) {
+  const cycle8 = isCycle8Build(options.clientBuild);
   const encodedEntity = buildAddBallsBootstrapEntity(entity, options);
   const chunks = [];
   const position = buildVector(encodedEntity && encodedEntity.position);
@@ -628,18 +636,27 @@ function encodeFrontierFreeBall(entity, options = {}) {
   );
   pushUInt8(chunks, getEntityCloakMode(encodedEntity));
   appendFreeBallOwnershipHeader(chunks, encodedEntity);
+  if (cycle8) pushInt32(chunks, 0); // no convex collision mesh
   pushFloat(chunks, toFiniteNumber(encodedEntity.maxVelocity, 0));
   pushDouble(chunks, velocity.x);
   pushDouble(chunks, velocity.y);
   pushDouble(chunks, velocity.z);
   pushFloat(chunks, toFiniteNumber(encodedEntity.inertia, 1));
   pushFloat(chunks, toFiniteNumber(encodedEntity.speedFraction, 0));
-  pushDouble(chunks, angularVelocity.x);
-  pushDouble(chunks, angularVelocity.y);
-  pushDouble(chunks, angularVelocity.z);
-  appendFrontierFreeBallConfiguration(chunks, encodedEntity);
+  if (cycle8) {
+    // Two distinct vectors precede the dynamical orientation block in
+    // Ballpark.GetReplicatedBallFields(). Angular velocity follows maxAngVel.
+    const thrust = buildVector(encodedEntity.manualStrafingThrust);
+    appendVector3d(chunks, thrust);
+    appendVector3d(chunks, buildVector(encodedEntity.appliedStrafingThrust ?? thrust));
+    appendFrontierFreeBallConfiguration(chunks, encodedEntity, angularVelocity);
+    pushFloat(chunks, Math.max(0, toFiniteNumber(encodedEntity.brakeForce, 0)));
+  } else {
+    appendVector3d(chunks, angularVelocity);
+    appendFrontierFreeBallConfiguration(chunks, encodedEntity);
+  }
   pushUInt8(chunks, 0xff);
-  appendFrontierModeData(chunks, encodedEntity, mode);
+  appendFrontierModeData(chunks, encodedEntity, mode, cycle8);
   return Buffer.concat(chunks);
 }
 

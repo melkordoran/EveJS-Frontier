@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import cycle8Tables from "./cycle8-tables.json" with { type: "json" };
 
 import {
   readResourceIndex,
@@ -57,6 +58,21 @@ const REQUIRED_RESOURCES = {
   typeMaterials: "res:/staticdata/typematerials.fsdbinary",
   types: "res:/staticdata/types.fsdbinary",
 };
+
+const LEGACY_ONLY = new Set([
+  "agentTypes", "creationHardpointTypes", "constellations", "constellationsSchema",
+  "jumps", "jumpsSchema", "landscapes", "locationCache", "regions", "regionsSchema",
+  "solarSystemContent", "stationOperations", "systems", "systemsSchema",
+]);
+const STREAMED_RESOURCES = Object.fromEntries([
+  ["graphicIDs", "res:/staticdata/graphicids.fsdbinary"],
+  ["sandboxScene", "res:/dx9/scene/universe/hydrogen_alpha_nebula_cube.black"],
+  ["sandboxSun", "res:/dx9/model/celestial/sun/frontier_sun_01_hdr.black"],
+  ["sandboxFlare", "res:/fisfx/lensflare/frontier_lensflare_01.black"],
+  ...Object.entries(REQUIRED_RESOURCES).filter(([key]) => !LEGACY_ONLY.has(key)),
+  ...Object.entries(cycle8Tables).map(([key, name]) =>
+    [key, `res:/staticdata/${name.toLowerCase()}.fsdbinary`]),
+]);
 
 function usage() {
   return [
@@ -167,12 +183,13 @@ function buildRequest(selected, clientRoot) {
   const resFilesRoot = selected.resFilesRoot;
   const resources = {};
 
-  for (const [key, logicalPath] of Object.entries(REQUIRED_RESOURCES)) {
+  const streamed = selected.metadata.universeSchema === 15;
+  for (const [key, logicalPath] of Object.entries(streamed ? STREAMED_RESOURCES : REQUIRED_RESOURCES)) {
     resources[key] = resolveIndexedResource(entries, logicalPath, resFilesRoot);
   }
 
   const mapObjectsPath = selected.files.mapObjects;
-  if (!fs.existsSync(mapObjectsPath) || !fs.statSync(mapObjectsPath).isFile()) {
+  if (!streamed && (!fs.existsSync(mapObjectsPath) || !fs.statSync(mapObjectsPath).isFile())) {
     throw new Error(`Frontier mapObjects database not found: ${mapObjectsPath}`);
   }
 
@@ -189,7 +206,8 @@ function buildRequest(selected, clientRoot) {
       channel: selected.channel,
       clientRoot: clientRoot || selected.clientRoot,
       codename: main["main.codename"],
-      machoVersion: null,
+      machoVersion: selected.metadata.machoVersion ?? null,
+      birthday: selected.metadata.birthday,
       nativeBlueName: selected.nativeBlueName,
       region: main["main.region"],
       sync: selected.metadata.sync,
@@ -200,7 +218,8 @@ function buildRequest(selected, clientRoot) {
       path: indexPath,
       sha256: sha256File(indexPath),
     },
-    mapObjectsDb: {
+    ...(streamed && { universe: { schema: 15, source: "evejs-local-sandbox-v1" } }),
+    mapObjectsDb: streamed ? null : {
       physicalPath: mapObjectsPath,
       sha256: sha256File(mapObjectsPath),
       size: fs.statSync(mapObjectsPath).size,
@@ -217,6 +236,7 @@ function publicSourceRequest(request) {
       build: request.client.build,
       channel: request.client.channel,
       codename: request.client.codename,
+      ...(request.universe && { machoVersion: request.client.machoVersion, birthday: request.client.birthday }),
       nativeBlueName: request.client.nativeBlueName,
       region: request.client.region,
       sync: request.client.sync,
@@ -226,7 +246,8 @@ function publicSourceRequest(request) {
       entryCount: request.index.entryCount,
       sha256: request.index.sha256,
     },
-    mapObjectsDb: {
+    universe: request.universe,
+    mapObjectsDb: request.mapObjectsDb && {
       sha256: request.mapObjectsDb.sha256,
       size: request.mapObjectsDb.size,
     },
@@ -279,6 +300,9 @@ function main() {
     `resources=${Object.keys(request.resources).length}`,
   );
   console.log(`[frontier-static] output=${outDir}`);
+  if (request.universe) {
+    console.log("[frontier-static] Experimental streamed universe. Generating the EveJS local sandbox map.");
+  }
   if (options.dryRun) {
     console.log("[frontier-static] Inputs verified; dry run complete.");
     return;

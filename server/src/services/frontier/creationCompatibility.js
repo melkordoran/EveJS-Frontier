@@ -92,10 +92,10 @@ function buildCreationModules(state, options = {}) {
           buildDict([
             ["item_id", normalizePositiveInteger(module && module.itemID)],
             ["type_id", normalizePositiveInteger(module && module.typeID)],
-            ["abilities", buildList(
+            ...(state.templateID ? [] : [["abilities", buildList(
               (Array.isArray(module && module.abilities) ? module.abilities : [])
                 .map((ability) => String(ability)),
-            )],
+            )]]),
             ["loaded_type_id", loadedTypeID],
             ["loaded_count", loadedCount],
           ]),
@@ -147,6 +147,26 @@ function buildHardpoints(state) {
   );
 }
 
+function marshalAssembly(value) {
+  // Stellar masses and galactic coordinates must stay floats on the wire.
+  if (Number.isInteger(value) && !Number.isSafeInteger(value)) return { type: "real", value };
+  if (Array.isArray(value)) return buildList(value.map(marshalAssembly));
+  if (!value || typeof value !== "object") return value;
+  return buildDict(Object.entries(value).map(([key, child]) => [
+    /^\d+$/.test(key) ? Number(key) : key, marshalAssembly(child),
+  ]));
+}
+
+function buildAssemblyLayout(template, state) {
+  const ids = state.sectionIDs;
+  return buildDict([
+    ["sections", buildDict(Object.entries(template.layout.sections).map(([slot, section]) =>
+      [String(ids[slot]), marshalAssembly(section)]))],
+    ["joints", marshalAssembly(template.layout.joints.map(([a, ca, b, cb, rotation]) =>
+      [ids[a], ca, ids[b], cb, rotation]))],
+  ]);
+}
+
 function buildCreationSnapshot(
   item,
   characterID,
@@ -154,6 +174,20 @@ function buildCreationSnapshot(
   template = null,
   options = {},
 ) {
+  if (state?.templateID && template?.layout) {
+    return buildDict([
+      ["item_id", item.itemID], ["type_id", item.typeID], ["owner_id", item.ownerID || characterID],
+      ["access_control", buildDict([["default", "owner"]])],
+      ["layout", buildAssemblyLayout(template, state)],
+      ["modules", buildCreationModules(state, options)],
+      ["placements", buildDict(state.interiorPlacements.map((p) => [
+        p.itemID, marshalAssembly({ section_id: p.partID,
+          position: { x: p.x, y: p.y, z: p.z }, rotation: p.rotation }),
+      ]))],
+      ["links", marshalAssembly(state.links)],
+      ["commanding_module_id", state.commandingModuleID],
+    ]);
+  }
   return buildDict([
     ["item_id", item.itemID],
     ["type_id", item.typeID],
@@ -182,6 +216,7 @@ function buildCreationDiagnostic(diagnostic = {}) {
 }
 
 module.exports = {
+  marshalAssembly,
   buildCreationDiagnostic,
   buildCreationLayout,
   buildCreationModules,

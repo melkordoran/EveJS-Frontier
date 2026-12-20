@@ -1,13 +1,17 @@
 const path = require("path");
 
+const config = require("../../config");
+const { hasCreationChainLink, hasScanLinkErrors } = require("../../common/frontierBuilds");
 const BaseService = require(path.join(__dirname, "../baseService"));
 const log = require(path.join(__dirname, "../../utils/logger"));
 const {
   throwWrappedObject,
+  throwWrappedUserError,
 } = require(path.join(__dirname, "../../common/machoErrors"));
 const {
   buildCreationDiagnostic,
   buildCreationSnapshot,
+  marshalAssembly,
   normalizePositiveInteger,
   resolveSessionCharacterID,
 } = require(path.join(__dirname, "./creationCompatibility"));
@@ -20,6 +24,9 @@ const {
 const {
   commitCreationDraft,
   ensureCreationState,
+  isCreationModuleOnline,
+  projectAssembly,
+  readCreationState,
   setCreationPowerState,
 } = require(path.join(__dirname, "./creationRuntime"));
 const {
@@ -41,6 +48,7 @@ const {
 const {
   registerScanningAbilityHandlers,
 } = require(path.join(__dirname, "./scanningAbilityHandlers"));
+const { registerHeadlightHandlers, refreshHeadlights } = require("./headlightAbilityHandlers");
 
 // Behavior handlers must be registered before any get_creation snapshot is
 // built: module ability advertisement reads the handler registry.
@@ -48,6 +56,7 @@ registerFallbackCreationAbilityHandlers();
 registerCreationChargeAbilityHandlers();
 registerIffAbilityHandlers();
 registerScanningAbilityHandlers();
+registerHeadlightHandlers();
 
 const CREATION_ERROR_CLASS = "frontier.creation.common.errors.CreationError";
 const CREATION_ERROR_GENERIC = "CreationError_Generic";
@@ -75,7 +84,18 @@ function normalizeAbilityKwargs(kwargs) {
 }
 const {
   findShipItemById,
+  findItemById,
 } = require(path.join(__dirname, "../inventory/itemStore"));
+const { buildAssemblyNetwork, simulateAssemblyPower } = require("./assemblyRuntime");
+const { getAssemblyTemplate } = require("./creationStaticData");
+const { TESTBED } = require("./castMath");
+
+function refreshTestbedPower(session, itemID, state) {
+  if (Number(config.clientBuild) === 3869583 && state?.templateID === TESTBED &&
+      session?._space?.shipID === itemID && require("./localCycle8").localCycle8Enabled()) {
+    require("./castRecharge").notifyNetwork(session, itemID);
+  }
+}
 
 function resolveOwnedCreationItem(requestedItemID, session) {
   const itemID = normalizePositiveInteger(requestedItemID);
@@ -182,8 +202,74 @@ class CreationService extends BaseService {
     return resolveOwnedCreation(requestedItemID, session);
   }
 
+  Handle_get_creation_network(args, session) {
+    const [creationID] = unpackArgs(args);
+    const owned = resolveOwnedCreationItem(creationID, session);
+    if (!owned) throwCreationError(CREATION_ERROR_UNKNOWN);
+    const result = ensureCreationState(owned.item, owned.characterID);
+    if (!result.success || !result.data.state.templateID) throwCreationError(CREATION_ERROR_UNKNOWN);
+    const scene = session?._space ? require("../../space/runtime").getSceneForSession(session) : null;
+    const entity = scene?.getShipEntityForSession(session);
+    const charge = entity?.itemID === owned.item.itemID
+      ? entity.capacitorChargeRatio : result.data.item.conditionState?.charge;
+    const bankRate = Number(config.clientBuild) === 3869583 && result.data.state.templateID === TESTBED
+      ? require("./castRecharge").networkRate(session, entity, result.data.item, result.data.state) : 0;
+    const network = buildAssemblyNetwork(owned.item.itemID, result.data.state,
+      Number(getSessionFileTime(session)) / 1e7, (id) => isCreationModuleOnline(findItemById(id)), charge, bankRate);
+    if (hasCreationChainLink(config.clientBuild)) {
+      // The local store resolves immediately. No external signing or retry job.
+      network.chain_link = "ok";
+      network.chain_retry_at = null;
+    }
+    return marshalAssembly(network);
+  }
+
+  Handle_retry_chain_link(args, session) {
+    const [creationID] = unpackArgs(args);
+    const owned = resolveOwnedCreationItem(creationID, session);
+    if (!hasCreationChainLink(config.clientBuild) || !owned || !readCreationState(owned.item)?.templateID) {
+      throwCreationError(CREATION_ERROR_UNKNOWN);
+    }
+    return marshalAssembly({ link: "ok", retry_in: 0, started: false });
+  }
+
+  Handle_get_docked_creation_network(args, session) {
+    return this.Handle_get_creation_network(args, session);
+  }
+
+  Handle_simulate_management_draft(args, session) {
+    const [id, changes, intended] = unpackArgs(args);
+    const owned = resolveOwnedCreationItem(id, session);
+    if (!owned) throwCreationError(CREATION_ERROR_UNKNOWN);
+    const state = readCreationState(owned.item);
+    if (!state?.templateID) return null;
+    const preview = changes?.length
+      ? projectAssembly(owned.item, state, getAssemblyTemplate(state.templateID), changes)
+      : { state };
+    if (preview.diagnostic || !Array.isArray(changes)) return null;
+    const solution = simulateAssemblyPower(preview.state, intended);
+    return solution ? marshalAssembly(solution) : null;
+  }
+
+  Handle_build_plan_read(args, session) {
+    const [creationID] = unpackArgs(args);
+    const owned = resolveOwnedCreationItem(creationID, session);
+    if (!owned) throwCreationError(CREATION_ERROR_UNKNOWN);
+    // No queued construction jobs or assigned remote builders in the
+    // local sandbox. This is the initial BuildPlan, not a mutation.
+    return marshalAssembly({
+      plan: { entries: [], assigned: [], links: [], next_entry_id: 1 },
+      builders: [], free_ports: [],
+    });
+  }
+
+  Handle_invoke_action(args, session, kwargs) {
+    // Cycle 8 retained the action identifier and keyword arguments for these actions.
+    return this.Handle_activate_ability(args, session, kwargs);
+  }
+
   Handle_commit_management_draft(args, session) {
-    const [requestedItemID, changes] = unpackArgs(args);
+    const [requestedItemID, changes, links] = unpackArgs(args);
     const owned = resolveOwnedCreationItem(requestedItemID, session);
     if (!owned) {
       return diagnosticList([{
@@ -198,7 +284,18 @@ class CreationService extends BaseService {
       owned.characterID,
       changes,
       session,
+      links,
     );
+    if (result.success && result.data.state.templateID && typeof session?.sendNotification === "function") {
+      try {
+        session.sendNotification("OnCreationChanged", "clientID",
+          [requestedItemID, this.Handle_get_creation([requestedItemID], session)]);
+        session.sendNotification("OnCreationNetwork", "clientID",
+          [requestedItemID, this.Handle_get_creation_network([requestedItemID], session)]);
+      } catch (error) {
+        log.warn(`[creation] Committed fitting notification failed for ship=${requestedItemID}: ${error.message}`);
+      }
+    }
     log.info(
       `[creation] commit_management_draft ship=${owned.item.itemID} ` +
       `changes=${Array.isArray(changes) ? changes.length : 0} ` +
@@ -228,6 +325,10 @@ class CreationService extends BaseService {
       owned.characterID,
       poweredOff === true,
     );
+    if (result.success && result.data.state.templateID) {
+      refreshHeadlights(session, owned.item.itemID, result.data.state);
+      refreshTestbedPower(session, owned.item.itemID, result.data.state);
+    }
     log.info(
       `[creation] set_power_state ship=${owned.item.itemID} ` +
       `poweredOff=${poweredOff === true} accepted=${result.success === true}`,
@@ -286,7 +387,16 @@ class CreationService extends BaseService {
       `reason=${result.success ? "OK" : result.errorMsg || "UNKNOWN"}`,
     );
     if (result.success !== true) {
+      if (hasScanLinkErrors(config.clientBuild) && ability === "directional_scan" &&
+          ensured.data.state.templateID && result.scanError) {
+        // This client reads UserError.msg before attempting to decode a scan.
+        throwWrappedUserError(result.scanError);
+      }
       return false;
+    }
+    if (ensured.data.state.templateID && (ability === "online" || ability === "offline")) {
+      refreshHeadlights(session, requestedItemID, ensured.data.state);
+      refreshTestbedPower(session, requestedItemID, ensured.data.state);
     }
     const data = result.data || {};
     const entries = [[

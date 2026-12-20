@@ -19,6 +19,7 @@
  */
 
 const path = require("path");
+const { hasScanLinkErrors } = require("../../common/frontierBuilds");
 
 const log = require(path.join(__dirname, "../../utils/logger"));
 const scanningRuntime = require(path.join(__dirname, "./scanningRuntime"));
@@ -180,6 +181,17 @@ function buildScanResponse(scan) {
   ]);
 }
 
+// Scanner output port 8 feeds the sensor input. The port is optional for
+// fitting but the client reports distinct missing-link and offline failures.
+function scanLinkError(state, scannerID, online, definition) {
+  if (state.poweredOff || !online(scannerID)) return "CreationError_ModuleOffline";
+  const endpoints = state.links.filter(([from, , kind]) => from === scannerID && kind === 8);
+  const sensor = endpoints.length === 1 &&
+    state.modules.find((entry) => entry.itemID === endpoints[0][1]);
+  if (!sensor || !definition(sensor.typeID)?.input_ports?.[8]) return "CreationError_NoSensorLink";
+  return online(sensor.itemID) ? null : "CreationError_RequiredLinkSourceOffline";
+}
+
 function registerScanningAbilityHandlers() {
   if (registered) {
     return;
@@ -216,6 +228,15 @@ function registerScanningAbilityHandlers() {
         return { success: false, errorMsg: "MODULE_NOT_FOUND" };
       }
 
+      if (context.creationState.templateID && hasScanLinkErrors(require("../../config").clientBuild)) {
+        const { isCreationModuleOnline } = require("./creationRuntime");
+        const { getCreationModule } = require("./creationStaticData");
+        if (session._space.shipID !== shipID) return { success: false, errorMsg: "INACTIVE_SHIP" };
+        const error = scanLinkError(context.creationState, context.moduleItemID,
+          (id) => isCreationModuleOnline(findItemById(id)), getCreationModule);
+        if (error) return { success: false, errorMsg: error, scanError: error };
+      }
+
       const previousScanIds = Array.isArray(
         session._space && session._space.frontierDirectionalScanIds,
       )
@@ -249,5 +270,6 @@ module.exports = {
   buildPythonTimedeltaPayload,
   buildScanResponse,
   millisecondsToFiletimeDelta,
+  scanLinkError,
   registerScanningAbilityHandlers,
 };

@@ -21,6 +21,7 @@ const {
 } = require("./carbonIntegration");
 
 const DEFAULT_WORLD_UP = Object.freeze({ x: 0, y: 1, z: 0 });
+const { advanceFlightFrame, applyFlightForces } = require("./frontierFlight");
 
 function createDestinyMovementSimulator(deps = {}) {
   const {
@@ -670,14 +671,20 @@ function createDestinyMovementSimulator(deps = {}) {
 
   function advanceGotoMovement(entity, deltaSeconds) {
     const desiredDirection = getCommandDirection(entity, entity.direction);
-    const desiredSpeed =
-      entity.maxVelocity * clamp(entity.speedFraction, 0, MAX_SUBWARP_SPEED_FRACTION);
+    // Manual reverse changes the velocity target while retaining the
+    // pilot's facing for the next tick. Older GOTO commands remain forward.
+    const throttle = clamp(entity.speedFraction, entity.flightFrame ? -0.25 : 0, MAX_SUBWARP_SPEED_FRACTION);
     const result = applyDesiredVelocity(
       entity,
-      desiredDirection,
-      desiredSpeed,
+      throttle < 0 ? scaleVector(desiredDirection, -1) : desiredDirection,
+      entity.maxVelocity * Math.abs(throttle),
       deltaSeconds,
     );
+    if (entity.flightFrame) {
+      entity.direction = desiredDirection;
+      const forcesChanged = applyFlightForces(entity, deltaSeconds);
+      return { ...result, changed: result.changed || forcesChanged || magnitude(entity.angularVelocity) > 1e-8 };
+    }
     const strafeChanged = applyManualStrafingThrust(entity, deltaSeconds);
     return {
       ...result,
@@ -742,6 +749,7 @@ function createDestinyMovementSimulator(deps = {}) {
     }
 
     const delta = Math.max(0, toFiniteNumber(deltaSeconds, 0));
+    if (entity.flightFrame) return advanceFlightFrame(entity, delta);
     const currentDirection = normalizeVector(entity.direction, DEFAULT_RIGHT);
     const maxAngularSpeed = Math.max(
       0,

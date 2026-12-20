@@ -1,5 +1,7 @@
 "use strict";
 
+const { isCycle8Build } = require("../src/common/frontierBuilds");
+
 /**
  * Frontier dogmaIM.LoadFuel coverage.
  *
@@ -25,7 +27,7 @@ const {
 const itemStore = require("../src/services/inventory/itemStore");
 const DogmaService = require("../src/services/dogma/dogmaService");
 
-const FUEL_TYPE_UNSTABLE = 77818; // group 4598 (corvette/hydrogen fuel)
+const FUEL_TYPE_UNSTABLE = isCycle8Build(require("../src/config").clientBuild) ? 98667 : 77818;
 const CREATION_SHIP_TYPE = 95276;
 const TANK_CAPACITY = 2250;
 

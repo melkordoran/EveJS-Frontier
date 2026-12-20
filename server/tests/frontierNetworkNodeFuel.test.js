@@ -1,5 +1,7 @@
 "use strict";
 
+const { isCycle8Build } = require("../src/common/frontierBuilds");
+
 /**
  * Network Node (88092) fuel service coverage: protobuf round trips, the
  * prepare/execute transaction model, persistence in the node's customInfo,
@@ -34,8 +36,9 @@ const OWNER_ID = 140000003;
 const OTHER_OWNER_ID = 140000002;
 const SOLAR_SYSTEM_ID = 30000004;
 const NODE_TYPE_ID = 88092;
-const FUEL_UNSTABLE = 77818;
-const FUEL_D1 = 88335;
+const cycle8 = isCycle8Build(require("../src/config").clientBuild);
+const FUEL_UNSTABLE = cycle8 ? 98667 : 77818;
+const FUEL_D1 = cycle8 ? 98666 : 88335;
 const NON_FUEL_TYPE = 95324; // Creation Fuel Bay module — not a loose fuel
 const CARGO_FLAG = 5;
 
@@ -154,9 +157,9 @@ test("networknode proto: request/response round trips", () => {
   assert.equal(uuidBufferToString(uuidStringToBuffer(uuid)), uuid);
 });
 
-test("fuel config policy serves the three published fuels", () => {
+test("fuel config policy serves the build's published group-4598 fuels", () => {
   const config = networkNodeFuelRuntime.getNetworkNodeFuelConfig();
-  assert.deepEqual(config, [
+  assert.deepEqual(config, cycle8 ? [{ typeID: 98667, efficiency: 100 }] : [
     { typeID: 77818, efficiency: 8 },
     { typeID: 88319, efficiency: 15 },
     { typeID: 88335, efficiency: 10 },
@@ -400,25 +403,25 @@ test("deposit validation failures are typed and non-destructive", () => {
 
 test("deposit enforces the volume-budget capacity and single fuel type", () => {
   const node = createTestNetworkNode();
-  const { container, stack } = createFuelSource(OWNER_ID, FUEL_UNSTABLE, 4000);
-
-  // 1000 m3 / 0.28 m3 per unit = 3571 units maximum.
+  // D-Fuel density is 800 units per m³. Legacy fuel occupied 0.28 m³ per unit.
+  const capacity = cycle8 ? 800000 : 3571;
+  const { container, stack } = createFuelSource(OWNER_ID, FUEL_UNSTABLE, capacity + 2);
   const overflow = networkNodeFuelRuntime.prepareNetworkNodeFuelDeposit({
     characterID: OWNER_ID,
     networkNodeID: node.itemID,
     sourceItemID: container.itemID,
     sourceFlagID: CARGO_FLAG,
-    items: [{ itemID: stack.itemID, quantity: 3600 }],
+    items: [{ itemID: stack.itemID, quantity: capacity + 1 }],
   });
   assert.equal(overflow.errorMsg, "FUEL_CAPACITY_EXCEEDED");
-  assert.equal(overflow.params.remainingUnits, 3571);
+  assert.equal(overflow.params.remainingUnits, capacity);
 
   const fit = networkNodeFuelRuntime.prepareNetworkNodeFuelDeposit({
     characterID: OWNER_ID,
     networkNodeID: node.itemID,
     sourceItemID: container.itemID,
     sourceFlagID: CARGO_FLAG,
-    items: [{ itemID: stack.itemID, quantity: 3571 }],
+    items: [{ itemID: stack.itemID, quantity: capacity }],
   });
   assert.equal(fit.success, true, fit.errorMsg);
   const executed = networkNodeFuelRuntime.executeNetworkNodeFuelTransaction({
@@ -439,7 +442,7 @@ test("deposit enforces the volume-budget capacity and single fuel type", () => {
   });
   assert.equal(oneMore.errorMsg, "FUEL_CAPACITY_EXCEEDED");
 
-  // ...and a different accepted fuel type is refused while fuel is stored.
+  // Cycle 8 has no second published type in group 4598. Reject C-Fuel too.
   const d1 = grantOne(OWNER_ID, container.itemID, CARGO_FLAG, FUEL_D1, 100);
   assert.equal(
     networkNodeFuelRuntime.prepareNetworkNodeFuelDeposit({
@@ -449,7 +452,7 @@ test("deposit enforces the volume-budget capacity and single fuel type", () => {
       sourceFlagID: CARGO_FLAG,
       items: [{ itemID: d1.itemID, quantity: 100 }],
     }).errorMsg,
-    "MIXED_FUEL_TYPES",
+    cycle8 ? "UNSUPPORTED_FUEL_TYPE" : "MIXED_FUEL_TYPES",
   );
 });
 
@@ -639,9 +642,9 @@ test("gateway service: config, get, deposit round trip with one notice", () => {
   const configDecoded = types.GetFuelConfigResponse.decode(
     configResult.responsePayloadBuffer,
   );
-  assert.equal(configDecoded.fuels.length, 3);
+  assert.equal(configDecoded.fuels.length, cycle8 ? 1 : 3);
   assert.equal(Number(configDecoded.fuels[0].fuel_type.sequential), FUEL_UNSTABLE);
-  assert.equal(Number(configDecoded.fuels[0].efficiency), 8);
+  assert.equal(Number(configDecoded.fuels[0].efficiency), cycle8 ? 100 : 8);
 
   const emptyFuel = service.handleRequest(
     GET_FUEL_REQUEST,

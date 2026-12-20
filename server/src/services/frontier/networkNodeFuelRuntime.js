@@ -1,5 +1,7 @@
 "use strict";
 
+const { isCycle8Build } = require("../../common/frontierBuilds");
+
 /**
  * Network Node (assembly type 88092) fuel state and signed fuel transactions.
  *
@@ -21,7 +23,7 @@
  *
  * EMULATOR POLICY (not client-derived): the accepted fuel list and efficiency
  * values are not observable locally (the retail values come from the world
- * API). We serve the three published group-4598 fuels with efficiency taken
+ * API). Earlier builds serve three published group-4598 fuels with efficiency taken
  * from each type's authored `fuelEfficiency` dogma attribute (5607), which
  * matches the UI's percent-style formula. Adjust here if a client trace ever
  * proves different values.
@@ -34,6 +36,7 @@
 
 const crypto = require("crypto");
 const path = require("path");
+const config = require("../../config");
 
 const itemStore = require(path.join(__dirname, "../inventory/itemStore"));
 const { resolveItemByTypeID } = require(path.join(
@@ -59,8 +62,12 @@ const DEFAULT_FUEL_MAX_CAPACITY_VOLUME = 1000;
 const DEFAULT_FUEL_BURN_RATE_SECONDS = 3000;
 const CAPACITY_VOLUME_EPSILON = 1e-6;
 
-// Published group-4598 fuels with authored fuelEfficiency (attribute 5607).
-const NETWORK_NODE_FUEL_CONFIG = Object.freeze([
+// Cycle 8 has one published group-4598 type. Attribute 5607 now measures
+// impulse. Use a neutral 100% sandbox efficiency until the world API is known.
+const cycle8 = config.clientCompatibilityProfile === "frontier" && isCycle8Build(config.clientBuild);
+const NETWORK_NODE_FUEL_CONFIG = Object.freeze(cycle8 ? [
+  Object.freeze({ typeID: 98667, efficiency: 100 }), // D-Fuel
+] : [
   Object.freeze({ typeID: 77818, efficiency: 8 }), // Unstable Fuel
   Object.freeze({ typeID: 88319, efficiency: 15 }), // D2 Fuel
   Object.freeze({ typeID: 88335, efficiency: 10 }), // D1 Fuel
@@ -138,6 +145,10 @@ function isAcceptedNetworkNodeFuelType(typeID) {
 }
 
 function resolveFuelTypeVolume(typeID) {
+  if (cycle8 && isAcceptedNetworkNodeFuelType(typeID)) {
+    const density = require("./assemblyRuntime").fixedFuelDensity(Number(typeID));
+    return density > 0 ? 1 / density : 0;
+  }
   const record = resolveItemByTypeID(toInt(typeID, 0));
   return toFiniteNumber(record && record.volume, 0);
 }

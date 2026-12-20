@@ -1,5 +1,7 @@
 "use strict";
 
+const { isCycle8Build } = require("../../../common/frontierBuilds");
+
 const {
   buildDict,
   buildKeyVal,
@@ -33,6 +35,17 @@ const {
 
 const FRONTIER_STATE_PHYSICS_DEFAULTS = [1, 0, 1];
 
+// Cycle 8 writes collision friction before restitution, then the sideways
+// multiplier, two int32 flight settings and twenty float64 tuning values.
+// The optional levelOutAgility is only present with the local-frame flag.
+const CYCLE8_FLIGHT_TUNING = [
+  86 * Math.PI / 180, 1, 1, 0.53, // max bank, bank/relevel agility, manual stop
+  1, 0, 0.4, 0.4, 0, // gain, strafe onset, turn, release, landing
+  1, 1, 0, // forward/lateral brake scale, brake onset
+  1, 0, 0, // strafe throttle floor, brake engine multiple, brake landing
+  0, 0, 0, 0, 0, // bank lateral reference/knee, release landing, speed limits
+];
+
 function normalizeStateStamp(stamp) {
   return toInt32(stamp, 0) >>> 0;
 }
@@ -53,7 +66,9 @@ function encodeStateHeader(packetType, stamp, deps = {}) {
   const useFrontierPreamble = usesFrontierStateStreamPreamble(
     deps.compatibilityProfile,
   );
-  const buffer = Buffer.alloc(useFrontierPreamble ? 41 : 5);
+  const cycle8 = useFrontierPreamble && isCycle8Build(deps.clientBuild);
+  const buffer = Buffer.alloc(cycle8 ? 49 + 8 * CYCLE8_FLIGHT_TUNING.length
+    : useFrontierPreamble ? 41 : 5);
   buffer.writeUInt8(toInt32(packetType, 0) & 0xff, 0);
   buffer.writeUInt32LE(normalizeStateStamp(stamp), 1);
   if (useFrontierPreamble) {
@@ -68,9 +83,17 @@ function encodeStateHeader(packetType, stamp, deps = {}) {
       ),
       13,
     );
-    FRONTIER_STATE_PHYSICS_DEFAULTS.forEach((value, index) => {
+    const physics = cycle8 ? [0, 1, 1] : FRONTIER_STATE_PHYSICS_DEFAULTS;
+    physics.forEach((value, index) => {
       buffer.writeDoubleLE(value, 17 + (index * 8));
     });
+    if (cycle8) {
+      buffer.writeUInt32LE(1, 41); // auto-bank on, local frame off
+      buffer.writeUInt32LE(0, 45); // roll hold off
+      CYCLE8_FLIGHT_TUNING.forEach((value, index) => {
+        buffer.writeDoubleLE(value, 49 + index * 8);
+      });
+    }
   }
   return buffer;
 }
@@ -96,6 +119,7 @@ function buildStateBuffer(packetType, stamp, entities, deps = {}) {
   const encodeOptions = {
     ...(deps.encodeOptions || {}),
     compatibilityProfile: deps.compatibilityProfile,
+    clientBuild: deps.clientBuild,
   };
   for (const entity of normalizeBallEntities(entities)) {
     chunks.push(encodeEntityBall(entity, encodeOptions));
@@ -147,6 +171,7 @@ function buildAddBallsExtraBallData(ballEntities, simFileTime, deps = {}) {
         deps.buildSlimItemDict(entity),
         entity,
         deps.compatibilityProfile,
+        deps.clientBuild,
       );
       const damageState = buildDamageState && shouldBuildDamageState(entity, deps)
         ? buildDamageState(entity, simFileTime)
@@ -280,6 +305,7 @@ function buildSetStatePayload(
           stateDeps.buildSlimItemDict(entity),
           entity,
           stateDeps.compatibilityProfile,
+          stateDeps.clientBuild,
         ),
       ])),
     ]

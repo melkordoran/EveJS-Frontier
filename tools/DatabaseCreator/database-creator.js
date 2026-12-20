@@ -739,6 +739,7 @@ async function readJsonlRecords(sdeDir, fileName, onRecord) {
 function buildSource(options, sdeMeta = {}) {
   const frontier = options.profile === "frontier";
   return {
+    ...(sdeMeta.universe && { universe: sdeMeta.universe }),
     provider: frontier
       ? "EVE Frontier installed client cache"
       : "CCP public static-data JSONL",
@@ -2794,6 +2795,7 @@ async function loadSdeAuthority(sdeDir) {
     if (row._key === "sde") {
       sdeMeta.buildNumber = row.buildNumber;
       sdeMeta.releaseDate = row.releaseDate;
+      if (row.universe) sdeMeta.universe = row.universe;
     }
   });
   await readJsonlRecords(sdeDir, "categories.jsonl", (row) => categories.set(toInt(row._key), row));
@@ -3074,10 +3076,10 @@ async function loadSdeAuthority(sdeDir) {
     creationModules.push({ ...row, typeID: toInt(row._key, 0) });
   });
   await readJsonlRecords(sdeDir, "creationParts.jsonl", (row) => {
-    creationParts.push({ ...row, graphicID: toInt(row._key, 0) });
+    creationParts.push({ ...row, [sdeMeta.universe ? "typeID" : "graphicID"]: toInt(row._key, 0) });
   });
   await readJsonlRecords(sdeDir, "creationTemplates.jsonl", (row) => {
-    creationTemplates.push({ ...row, typeID: toInt(row._key, 0) });
+    creationTemplates.push({ ...row, [sdeMeta.universe ? "templateID" : "typeID"]: toInt(row._key, 0) });
   });
   await readJsonlRecords(sdeDir, "icons.jsonl", (row) => icons.push(row));
   await readJsonlRecords(sdeDir, "typeLists.jsonl", (row) => clientTypeLists.push(row));
@@ -3147,8 +3149,8 @@ async function loadSdeAuthority(sdeDir) {
   landscapeSites.sort((left, right) => left.itemID - right.itemID);
   creationHardpointTypes.sort((left, right) => left.hardpointType.localeCompare(right.hardpointType));
   creationModules.sort((left, right) => left.typeID - right.typeID);
-  creationParts.sort((left, right) => left.graphicID - right.graphicID);
-  creationTemplates.sort((left, right) => left.typeID - right.typeID);
+  creationParts.sort((left, right) => left._key - right._key);
+  creationTemplates.sort((left, right) => left._key - right._key);
 
   return {
     sdeMeta,
@@ -3602,6 +3604,27 @@ async function createDatabase(options) {
 
   const authority = await loadSdeAuthority(options.sdeDir);
   const tables = buildTables(authority, options);
+  const requiredTables = [...REQUIRED_TABLES];
+  if (authority.sdeMeta.universe) {
+    const { signedClientForBuild } = await import("../frontier-client/signed-clients.mjs");
+    const client = signedClientForBuild(options.build);
+    if (options.profile !== "frontier" || !client ||
+        authority.sdeMeta.universe.schema !== client.universeSchema ||
+        authority.sdeMeta.buildNumber !== options.build ||
+        authority.sdeMeta.universe.source !== "evejs-local-sandbox-v1") {
+      throw new Error("Unknown Frontier sandbox database source");
+    }
+    const source = buildSource(options, authority.sdeMeta);
+    const nativeTables = Object.keys(require("../frontier-static/cycle8-tables.json"));
+    for (const name of [...nativeTables, "universeDeltas"]) {
+      if (requiredTables.includes(name)) throw new Error(`Duplicate generated table ${name}`);
+      const rows = [];
+      await readJsonlRecords(options.sdeDir, `${name}.jsonl`, (row) => rows.push(row));
+      if (!rows.length) throw new Error(`Missing Cycle 8 table ${name}`);
+      tables[name] = { source, count: rows.length, rows };
+      requiredTables.push(name);
+    }
+  }
   const bootstrap = resolveBootstrapProfile(authority, options);
   const local = buildLocalAccountsAndCharacters(bootstrap, options.profile);
   tables.accounts = local.accounts;
@@ -3618,7 +3641,7 @@ async function createDatabase(options) {
   const generatedTables = [];
   const staticTables = [];
   const placeholderTables = [];
-  for (const tableName of REQUIRED_TABLES) {
+  for (const tableName of requiredTables) {
     if (PRESERVED_STATIC_AUTHORITY_TABLES.has(tableName)) {
       writeTable(options.outDir, tableName, readRequiredStaticTableOverride(tableName));
       staticTables.push(tableName);
@@ -3665,7 +3688,7 @@ async function createDatabase(options) {
     generatedTables,
     staticTables,
     placeholderTables,
-    requiredTables: REQUIRED_TABLES,
+    requiredTables,
     accounts: ["test", "test2"],
     characters: {
       test: [140000001],

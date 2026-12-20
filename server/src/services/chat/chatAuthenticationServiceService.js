@@ -1,4 +1,5 @@
 const path = require("path");
+const { issueChatTicket, localChatEnabled } = require("./frontierLocalChat");
 
 const BaseService = require(path.join(__dirname, "../baseService"));
 const log = require(path.join(__dirname, "../../utils/logger"));
@@ -93,7 +94,9 @@ class ChatAuthenticationService extends BaseService {
 
   Handle_GetAuthenticationToken(args, session) {
     const characterID = resolveCharacterID(session);
-    const token = this.getAuthenticationToken(session);
+    const token = localChatEnabled(require("../../config"))
+      ? issueChatTicket(session)
+      : this.getAuthenticationToken(session);
 
     log.debug(
       `[ChatAuthenticationService] GetAuthenticationToken char=${characterID || "unknown"} -> ${token ? "provided" : "local-fallback"}`,

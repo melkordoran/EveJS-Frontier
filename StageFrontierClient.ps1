@@ -32,6 +32,10 @@ function Get-RetailHashes {
         'bin64/packages/certifi/cacert.pem',
         'bin64/exefile.exe'
     )) { $relativeFiles.Add($relative) }
+    if ($signedStage) {
+        $relativeFiles.Add('resfileindex.txt')
+        $relativeFiles.Add('bin64/python312.dll')
+    }
     Get-ChildItem -LiteralPath $BuildRoot -File -Filter '*.ini' | ForEach-Object {
         $relativeFiles.Add($_.Name)
     }
@@ -249,6 +253,11 @@ function Remove-OwnedStage {
 Assert-NoReparsePathChain -Path $StagingBase
 $client = Invoke-FrontierDiscovery -RepoRoot $RepoRoot -SourceRoot $SourceRoot -Build $Build
 $Build = [int]$client.metadata.build
+$signedStage = Test-FrontierSignedBuild -Build $Build
+if ($signedStage) {
+    $CopyResFiles = $true
+    Write-Host '[evejs-frontier] Cycle 8 experimental sandbox. Preserving signed files and copying ResFiles.'
+}
 $SourceBuild = [IO.Path]::GetFullPath([string]$client.buildRoot)
 $SourceResFiles = [IO.Path]::GetFullPath([string]$client.resFilesRoot)
 $NativeBlue = [string]$client.nativeBlueName
@@ -281,7 +290,7 @@ if ($DryRun) {
     Write-Output "[evejs-frontier] Dry run: validated $($retail.Count) official-client hashes."
     Write-Output "[evejs-frontier] Dry run: would stage build $Build at $StageRoot"
     Write-Output "[evejs-frontier] Dry run: ResFiles mode $(if ($CopyResFiles) { 'copy' } else { 'junction' })"
-    Write-Output "[evejs-frontier] Dry run: patch=$(if ($NoPatch) { 'disabled' } else { 'exact-build transaction' })"
+    Write-Output "[evejs-frontier] Dry run: patch=$(if ($NoPatch -or $signedStage) { 'disabled' } else { 'exact-build transaction' })"
     return
 }
 
@@ -306,7 +315,7 @@ if ($existingMarker) {
             throw "Official client changed since staging: $($property.Name)"
         }
     }
-    if ($marker.patchState -eq 'complete') {
+    if ($signedStage -or $marker.patchState -eq 'complete') {
         $null = Get-ValidatedStageMarker -StageRoot $StageRoot `
             -ExpectedBuild $Build -ExpectedResFilesTarget $SourceResFiles
         & (Join-Path $RepoRoot 'PatchFrontierClientTrust.ps1') -StagedRoot $StageRoot -Check
@@ -333,7 +342,7 @@ if ($existingMarker) {
         if ($CopyResFiles) {
             New-Item -ItemType Directory -Path $resFilesPath | Out-Null
             Write-Host '[evejs-frontier] Copying the complete ResFiles cache (this can take a while) ...'
-            & robocopy.exe $SourceResFiles $resFilesPath /E /COPY:DAT /DCOPY:DAT /R:2 /W:1 /XJ /NFL /NDL /NP /NJH /NJS
+            & robocopy.exe $SourceResFiles $resFilesPath /MT:8 /E /COPY:DAT /DCOPY:DAT /R:2 /W:1 /XJ /NFL /NDL /NP /NJH /NJS
             if ($LASTEXITCODE -gt 7) { throw "ResFiles robocopy failed with exit code $LASTEXITCODE" }
             $resFiles = [ordered]@{
                 mode = 'copy'
@@ -398,6 +407,7 @@ if ($existingMarker) {
             enabledFeatures = @(
                 'station-docking',
                 'frontier-creation',
+                'creation-resource-sync',
                 'smart-storage',
                 'heavy-gate',
                 'hud-map'
@@ -407,6 +417,11 @@ if ($existingMarker) {
             resFiles = $resFiles
             bootCryptoPack = 'Placebo'
             patchState = 'unpatched'
+        }
+        if ($signedStage) {
+            $marker.patchState = 'signed-retail'
+            $marker.exactPatchProfileBuilds = @()
+            $marker.enabledFeatures = @()
         }
         Write-FrontierJsonAtomic -Path (Join-Path $initializing '.evejs-frontier-stage.json') `
             -Value $marker
@@ -443,7 +458,9 @@ if ($existingMarker) {
     }
 }
 
-if (-not $NoPatch) {
+if ($signedStage) {
+    & (Join-Path $RepoRoot 'PatchFrontierClientTrust.ps1') -StagedRoot $StageRoot -Check
+} elseif (-not $NoPatch) {
     $null = Get-ValidatedStageMarker -StageRoot $StageRoot `
         -ExpectedBuild $Build -ExpectedResFilesTarget $SourceResFiles
     & (Join-Path $RepoRoot 'PatchFrontierClientTrust.ps1') -StagedRoot $StageRoot

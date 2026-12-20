@@ -75,6 +75,27 @@ class IffMapService extends CairnService {
     return buildList(rows.map(buildBeaconRow));
   }
 
+  Handle_get_visible_structures(_args, session) {
+    const system = resolveSessionSolarSystemID(session);
+    const owner = resolveSessionCharacterID(session);
+    if (system <= 0 || owner <= 0) return buildList([]);
+    const listOwned = this.options.listMyAssemblies || require("./deploymentRuntime").listMyAssemblies;
+    const find = this.options.findItemById || findItemById;
+    const rows = [];
+    for (const row of listOwned(session)) {
+      if (row.solar_system_id !== system) continue;
+      const item = find(row.item_id);
+      if (!item || item.ownerID !== owner) continue;
+      const transponder = iffRuntime.readTransponderState(item);
+      rows.push(buildDict([
+        ["item_id", row.item_id], ["type_id", row.type_id], ["name", row.name],
+        ["position", row.position], ["is_mine", true],
+        ["transponder_channel", transponder.channel], ["transponder_code", transponder.code],
+      ]));
+    }
+    return buildList(rows);
+  }
+
   /**
    * set_transponder(item_id, channel, code): channel None turns the
    * transponder off; the code argument is only meaningful on the "code"
